@@ -480,6 +480,141 @@ export default function StockHQPage() {
     return { buys, near, dropped };
   }, [marketStocks]);
 
+  // Personalized daily advice tailored to THIS user's actual holdings & favorites
+  const personalizedAdvice = useMemo(() => {
+    const mktStrong = recGroups.buys.filter((x) => x.ev.verdict === "strong_buy");
+    const mktDefBuys = recGroups.buys.filter((x) => x.s.category === "defensive");
+
+    // 1. User has zero holdings yet (new public/parents/friends user)
+    if (holdings.length === 0) {
+      const favQuotes = favorites.map((tk) => myQuotes[tk]).filter((x): x is LiveStockData => Boolean(x));
+      const favBuys = favQuotes.filter((q) => {
+        const v = evaluateAnchors(q).verdict;
+        return v === "strong_buy" || v === "buy";
+      });
+      if (favBuys.length > 0) {
+        const names = favBuys.slice(0, 3).map((x) => x.ticker).join("、");
+        return {
+          tag: "收藏有买点",
+          headline: `你暂未录入持仓；收藏里的 ${names} 等 ${favBuys.length} 只已到买点，可去「我的」点 + 增加开始建仓。`,
+          tone: "green" as const,
+        };
+      }
+      if (mktStrong.length > 0) {
+        const names = mktStrong.slice(0, 3).map((x) => x.s.ticker).join("、");
+        return {
+          tag: "适合建底仓",
+          headline: `你暂未录入持仓；当前全市场有 ${mktStrong.length} 只跌到深度买点（如 ${names}），可先在「我的」建底仓。`,
+          tone: "green" as const,
+        };
+      }
+      return {
+        tag: "先建持仓",
+        headline: "你暂未录入持仓；可去「我的」点 + 增加记录股票，或去「推荐」挑低估标的，我会按你的仓位定制建议。",
+        tone: "amber" as const,
+      };
+    }
+
+    // 2. Analyze THIS user's actual holdings
+    let totalVal = 0;
+    let techVal = 0;
+    let defVal = 0;
+    const myDropped5: string[] = [];
+    const myStrongBuys: string[] = [];
+    const myBuys: string[] = [];
+    const mySellAlerts: string[] = [];
+
+    for (const h of holdings) {
+      const q = myQuotes[h.ticker];
+      const price = q?.price ?? h.avgCost;
+      const val = h.shares * price;
+      totalVal += val;
+      if (q) {
+        if (q.category === "tech") techVal += val;
+        else if (q.category === "defensive") defVal += val;
+        const ev = evaluateAnchors(q);
+        if (ev.dropOver5) myDropped5.push(h.ticker);
+        else if (ev.verdict === "strong_buy") myStrongBuys.push(h.ticker);
+        else if (ev.verdict === "buy") myBuys.push(h.ticker);
+        if (h.sellTarget && price >= h.sellTarget) mySellAlerts.push(h.ticker);
+      }
+    }
+
+    const techPct = totalVal > 0 ? Math.round((techVal / totalVal) * 100) : 0;
+    const defPct = totalVal > 0 ? Math.round((defVal / totalVal) * 100) : 0;
+
+    if (mySellAlerts.length > 0) {
+      return {
+        tag: "持仓止盈提醒",
+        headline: `你持有的 ${mySellAlerts.slice(0, 2).join("、")} 已触及卖出提醒价，建议先核对止盈计划，其余持仓继续按锚点持有。`,
+        tone: "red" as const,
+      };
+    }
+
+    if (myDropped5.length > 0) {
+      return {
+        tag: "持仓跌超5%",
+        headline: `你持有的 ${myDropped5.slice(0, 3).join("、")} 今日大跌超 5%，按纪律先观望一天不急着抄底，等企稳再分批加仓。`,
+        tone: "amber" as const,
+      };
+    }
+
+    if (techPct >= 75 && defPct < 15) {
+      const defHint = mktDefBuys.length > 0 ? `（如 ${mktDefBuys.slice(0, 2).map((x) => x.s.ticker).join("、")}）` : "（如 KO、JNJ、PG）";
+      if (myStrongBuys.length > 0) {
+        return {
+          tag: "优先补防守",
+          headline: `你的科技占比偏高（${techPct}%）；手里 ${myStrongBuys.slice(0, 2).join("、")} 虽到加仓价，更建议优先配 1 股防守股${defHint}平衡波动。`,
+          tone: "amber" as const,
+        };
+      }
+      return {
+        tag: "科技仓位偏重",
+        headline: `你的科技股占比达 ${techPct}%、防守股仅 ${defPct}%，下笔资金优先补防守股${defHint}，手里科技股耐心拿稳。`,
+        tone: "amber" as const,
+      };
+    }
+
+    if (myStrongBuys.length > 0) {
+      return {
+        tag: "持仓深度买点",
+        headline: `你持有的 ${myStrongBuys.slice(0, 3).join("、")}（共 ${myStrongBuys.length} 只）已跌到深度加仓价，可按纪律每档小步加 1 股。`,
+        tone: "green" as const,
+      };
+    }
+
+    if (myBuys.length > 0) {
+      return {
+        tag: "持仓可低吸",
+        headline: `你持有的 ${myBuys.slice(0, 3).join("、")} 已触及买入锚点，可按计划小步低吸，其余持仓继续耐心拿着。`,
+        tone: "green" as const,
+      };
+    }
+
+    if (portfolioStats.pnlPct >= 15) {
+      return {
+        tag: "盈利稳拿",
+        headline: `你的 ${holdings.length} 只持仓整体浮盈 +${portfolioStats.pnlPct.toFixed(1)}%，目前均在买点上方，安心拿着不盲目追高。`,
+        tone: "green" as const,
+      };
+    }
+
+    if (mktStrong.length > 0) {
+      const names = mktStrong.slice(0, 2).map((x) => x.s.ticker).join("、");
+      return {
+        tag: "持仓平稳",
+        headline: `你的 ${holdings.length} 只持仓今日平稳（暂未到加仓价）；市场另有 ${names} 等 ${mktStrong.length} 只深度买点可关注。`,
+        tone: "amber" as const,
+      };
+    }
+
+    return {
+      tag: "耐心持有",
+      headline: dailyAdvice.headline || `你的 ${holdings.length} 只持仓运行平稳，不到锚点不追高，按纪律耐心等待。`,
+      tone: "amber" as const,
+    };
+  }, [holdings, myQuotes, favorites, recGroups, portfolioStats.pnlPct, dailyAdvice.headline]);
+
   const renderStockCard = (s: LiveStockData) => {
     const ev = evaluateAnchors(s);
     const sent = computeSentiment(s);
@@ -1805,19 +1940,29 @@ export default function StockHQPage() {
                   {recView === "menu" && (
                     <>
                       <div
-                        className="rounded-2xl p-5 sm:p-6 space-y-2"
+                        className="rounded-2xl p-5 sm:p-6 space-y-2.5"
                         style={{ background: "var(--card)", border: "1px solid var(--border)" }}
                       >
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs" style={{ color: "var(--muted)" }}>今日判断</span>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs" style={{ color: "var(--muted)" }}>
+                            今日专属判断（按你的持仓定制）
+                          </span>
                           <span
-                            className="px-2.5 py-0.5 rounded-full text-xs font-semibold"
-                            style={{ background: "color-mix(in srgb, var(--amber) 16%, transparent)", color: "var(--amber)" }}
+                            className="px-2.5 py-0.5 rounded-full text-xs font-semibold shrink-0"
+                            style={
+                              personalizedAdvice.tone === "green"
+                                ? { background: "color-mix(in srgb, var(--green) 16%, transparent)", color: "var(--green)" }
+                                : personalizedAdvice.tone === "red"
+                                ? { background: "color-mix(in srgb, var(--red) 16%, transparent)", color: "var(--red)" }
+                                : { background: "color-mix(in srgb, var(--amber) 16%, transparent)", color: "var(--amber)" }
+                            }
                           >
-                            {dailyAdvice.tag}
+                            {personalizedAdvice.tag}
                           </span>
                         </div>
-                        <p className="text-lg sm:text-xl font-semibold tracking-tight leading-snug">{dailyAdvice.headline}</p>
+                        <p className="text-base sm:text-lg font-semibold tracking-tight leading-snug">
+                          {personalizedAdvice.headline}
+                        </p>
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
