@@ -1,9 +1,0 @@
-{
-  "name": "炒股总部 · Wealthsimple 极简版",
-  "short_name": "炒股总部",
-  "description": "实时美股行情 + 三锚算价 + 员工 A/B/C/D 只买不卖决策台",
-  "start_url": "/",
-  "display": "standalone",
-  "background_color": "#0A0A0A",
-  "theme_color": "#0A0A0A"
-}
