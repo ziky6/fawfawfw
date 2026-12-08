@@ -1754,7 +1754,10 @@ export default function StockHQPage() {
                           <div className="text-sm font-semibold">
                             <RollingPrice value={val} />
                           </div>
-                          <div className="text-xs font-medium" style={{ color: pnl >= 0 ? "var(--green)" : "var(--red)" }}>
+                          <div className="text-[11px] mt-0.5" style={{ color: "var(--muted)" }}>
+                            成本 {fmtMoney(h.avgCost)} · 现价 {fmtMoney(price)}
+                          </div>
+                          <div className="text-xs font-medium mt-0.5" style={{ color: pnl >= 0 ? "var(--green)" : "var(--red)" }}>
                             {pnl >= 0 ? "+" : "-"}
                             {fmtMoney(Math.abs(pnl))} ({fmtPct(pnlPct)})
                           </div>
