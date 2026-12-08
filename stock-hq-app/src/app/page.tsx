@@ -13,6 +13,7 @@ type TabKey = "home" | "mine" | "recommend" | "gurus" | "search";
 
 interface MarketNews {
   title: string;
+  originalTitle?: string;
   publisher?: string;
   link?: string;
   tickers: string[];
@@ -20,6 +21,9 @@ interface MarketNews {
   credibility?: "credible" | "caution" | "unreliable";
   credibilityLabel?: string;
   credibilityReason?: string;
+  bullishTickers?: string[];
+  bearishTickers?: string[];
+  impactSummary?: string;
 }
 
 interface DailyAdvice {
@@ -1090,8 +1094,46 @@ export default function StockHQPage() {
                                 {expandedNewsIdx === i ? "▴" : "▾"}
                               </span>
                             </button>
+                            {((item.bullishTickers && item.bullishTickers.length > 0) ||
+                              (item.bearishTickers && item.bearishTickers.length > 0)) && (
+                              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                                {item.bullishTickers?.map((tk) => (
+                                  <button
+                                    key={`bull-${tk}`}
+                                    type="button"
+                                    onClick={() => openDetail(tk)}
+                                    className="px-2 py-0.5 rounded-full text-[11px] font-semibold cursor-pointer transition-opacity hover:opacity-85"
+                                    style={{
+                                      background: "color-mix(in srgb, var(--green) 16%, transparent)",
+                                      color: "var(--green)",
+                                    }}
+                                  >
+                                    利好 {tk}
+                                  </button>
+                                ))}
+                                {item.bearishTickers?.map((tk) => (
+                                  <button
+                                    key={`bear-${tk}`}
+                                    type="button"
+                                    onClick={() => openDetail(tk)}
+                                    className="px-2 py-0.5 rounded-full text-[11px] font-semibold cursor-pointer transition-opacity hover:opacity-85"
+                                    style={{
+                                      background: "color-mix(in srgb, var(--red) 15%, transparent)",
+                                      color: "var(--red)",
+                                    }}
+                                  >
+                                    利空 {tk}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
                             {expandedNewsIdx === i && (
                               <div className="space-y-2 pt-1">
+                                {item.originalTitle && item.originalTitle !== item.title && (
+                                  <div className="text-xs leading-relaxed" style={{ color: "var(--muted)" }}>
+                                    原文：{item.originalTitle}
+                                  </div>
+                                )}
                                 {item.credibilityReason && (
                                   <div
                                     className="text-xs leading-relaxed"

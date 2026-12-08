@@ -1,6 +1,7 @@
 import { classifyHorizon, LiveStockData, round2 } from "./anchors";
 import { getGoogleFinanceUrl } from "./googleFinance";
 import { evaluateNewsCredibility, formatRelativeTime } from "./newsCredibility";
+import { analyzeNewsImpact, translateHeadlinesToZh } from "./newsIntel";
 
 const BROWSER_UA =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
@@ -246,6 +247,7 @@ export async function fetchGoogleNewsRss(
 ): Promise<
   {
     title: string;
+    originalTitle?: string;
     publisher?: string;
     link?: string;
     publishedAt?: number;
@@ -253,6 +255,9 @@ export async function fetchGoogleNewsRss(
     credibility: "credible" | "caution" | "unreliable";
     credibilityLabel: string;
     credibilityReason: string;
+    bullishTickers?: string[];
+    bearishTickers?: string[];
+    impactSummary?: string;
   }[]
 > {
   const fetchRssOnce = async (q: string) => {
@@ -290,14 +295,20 @@ export async function fetchGoogleNewsRss(
         rawTitle = parts.join(" - ");
       }
       if (!rawTitle) continue;
-      // Filter out non-news quote/options pages
-      if (/Stock Price,?\s*News,?\s*Quote|Stock Price and Data|\b(call|put)\s*\([A-Z]{1,5}\d{6}[CP]\d+\)/i.test(rawTitle)) {
+      // Filter out non-news quote/options/index-quote pages
+      if (
+        /Stock Price,?\s*News,?\s*Quote|Stock Price and Data|\b(call|put)\s*\([A-Z]{1,5}\d{6}[CP]\d+\)|^(Nasdaq 100|Dow Jones|S&P 500|Russell 2000)\s+Index(\s*-|$)/i.test(
+          rawTitle
+        )
+      ) {
         continue;
       }
       const tsMs = pubDateMatch?.[1] ? Date.parse(pubDateMatch[1]) : undefined;
       const cred = evaluateNewsCredibility(rawTitle, publisher);
+      const impact = analyzeNewsImpact(rawTitle);
       items.push({
         title: rawTitle,
+        originalTitle: rawTitle,
         publisher: publisher || "Google News",
         link: linkMatch?.[1]?.trim(),
         publishedAt: Number.isFinite(tsMs) ? tsMs : 0,
@@ -305,6 +316,9 @@ export async function fetchGoogleNewsRss(
         credibility: cred.credibility,
         credibilityLabel: cred.credibilityLabel,
         credibilityReason: cred.credibilityReason,
+        bullishTickers: impact.bullishTickers,
+        bearishTickers: impact.bearishTickers,
+        impactSummary: impact.impactSummary,
       });
     }
     return items;
@@ -326,7 +340,12 @@ export async function fetchGoogleNewsRss(
       return true;
     });
     deduped.sort((a, b) => (b.publishedAt || 0) - (a.publishedAt || 0));
-    return deduped.slice(0, limit);
+    const top = deduped.slice(0, limit);
+    const zhTitles = await translateHeadlinesToZh(top.map((x) => x.originalTitle));
+    return top.map((it, i) => ({
+      ...it,
+      title: zhTitles[i] || it.title,
+    }));
   } catch {
     return [];
   }
