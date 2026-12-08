@@ -10,6 +10,7 @@ import { GuruAvatar, StockLogo, StockTitle } from "@/components/StockLogo";
 import { WhyCard } from "@/components/WhyCard";
 import { DeepBuyAnalyzer } from "@/components/DeepBuyAnalyzer";
 import { SellPlanCard } from "@/components/SellPlanCard";
+import { SyncModal, type SyncBundle } from "@/components/SyncModal";
 import { DailyReviewCard } from "@/components/DailyReviewCard";
 import { SplashScreen } from "@/components/SplashScreen";
 import { RollingPrice } from "@/components/RollingPrice";
@@ -158,6 +159,111 @@ export default function StockHQPage() {
     completed: false,
   });
   const [wizardOpen, setWizardOpen] = useState(false);
+  const [syncOpen, setSyncOpen] = useState(false);
+  const [syncKey, setSyncKey] = useState<string>("");
+  const [cloudStatus, setCloudStatus] = useState<string>("");
+  const syncReadyRef = useRef(false);
+
+  const buildSyncBundle = useCallback((): SyncBundle => {
+    let cycles: string | null = null;
+    let params: string | null = null;
+    try {
+      cycles = localStorage.getItem("personal_ws_hq_real_cycles_v4");
+      params = localStorage.getItem("personal_ws_hq_stable_params_v4");
+    } catch {}
+    return {
+      holdings,
+      favorites,
+      region: userProfile.region,
+      cycles,
+      params,
+      updatedAt: Date.now(),
+    };
+  }, [holdings, favorites, userProfile.region]);
+
+  const applySyncBundle = useCallback((data: SyncBundle) => {
+    if (Array.isArray(data.holdings)) {
+      setHoldings(data.holdings);
+      try { localStorage.setItem(HOLDINGS_KEY, JSON.stringify(data.holdings)); } catch {}
+    }
+    if (Array.isArray(data.favorites)) {
+      setFavorites(data.favorites);
+      try { localStorage.setItem(FAVORITES_KEY, JSON.stringify(data.favorites)); } catch {}
+    }
+    if (data.region) {
+      setUserProfile((p) => {
+        const next = { ...p, region: data.region as RegionCode };
+        try { localStorage.setItem(PROFILE_KEY, JSON.stringify(next)); } catch {}
+        return next;
+      });
+    }
+    try {
+      if (data.cycles) localStorage.setItem("personal_ws_hq_real_cycles_v4", data.cycles);
+      if (data.params) localStorage.setItem("personal_ws_hq_stable_params_v4", data.params);
+    } catch {}
+  }, []);
+
+  const pullFromCloud = useCallback(async (keyOverride?: string) => {
+    const k = (keyOverride ?? syncKey).trim();
+    if (!k) return;
+    try {
+      const r = await fetch(`/api/sync?key=${encodeURIComponent(k)}&_t=${Date.now()}`, { cache: "no-store" });
+      if (!r.ok) return;
+      const j = await r.json();
+      if (!j.configured) {
+        setCloudStatus("尚未配置 Upstash 环境变量（可先使用左侧一键同步码）");
+        return;
+      }
+      if (j.data) {
+        applySyncBundle(j.data as SyncBundle);
+        setCloudStatus(`✅ 已从云端同步（${new Date().toLocaleTimeString("zh-CN", { hour12: false })}）`);
+      } else {
+        setCloudStatus("云端暂无该口令数据，请先点「绑定并上传」");
+      }
+    } catch {
+      setCloudStatus("云同步网络暂时不可用");
+    }
+  }, [syncKey, applySyncBundle]);
+
+  const pushToCloud = useCallback(async (keyOverride?: string) => {
+    const k = (keyOverride ?? syncKey).trim();
+    if (!k) return;
+    try {
+      const r = await fetch("/api/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ key: k, data: buildSyncBundle() }),
+      });
+      if (!r.ok) return;
+      const j = await r.json();
+      if (!j.configured) {
+        setCloudStatus("尚未配置 Upstash 环境变量（可先使用左侧一键同步码）");
+      } else if (j.ok) {
+        setCloudStatus(`✅ 已自动备份到云端（${new Date().toLocaleTimeString("zh-CN", { hour12: false })}）`);
+      }
+    } catch {}
+  }, [syncKey, buildSyncBundle]);
+
+  useEffect(() => {
+    try {
+      const savedKey = localStorage.getItem("personal_ws_hq_sync_key_v1") || "";
+      if (savedKey) {
+        setSyncKey(savedKey);
+        pullFromCloud(savedKey).finally(() => { syncReadyRef.current = true; });
+      } else {
+        syncReadyRef.current = true;
+      }
+    } catch {
+      syncReadyRef.current = true;
+    }
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!syncKey || !syncReadyRef.current) return;
+    const t = setTimeout(() => { pushToCloud(syncKey); }, 1200);
+    return () => clearTimeout(t);
+  }, [holdings, favorites, userProfile.region, syncKey, pushToCloud]);
+
 
   useEffect(() => {
     try {
@@ -600,7 +706,7 @@ export default function StockHQPage() {
     }
     const pnl = totalVal - totalCost;
     const pnlPct = totalCost > 0 ? (pnl / totalCost) * 100 : 0;
-    return { totalVal, pnl, pnlPct };
+    return { totalVal, totalCost, pnl, pnlPct };
   }, [holdings, myQuotes]);
 
   // Home movers
@@ -898,6 +1004,15 @@ export default function StockHQPage() {
             </select>
             <button
               type="button"
+              onClick={() => setSyncOpen(true)}
+              className="px-2.5 py-1.5 rounded-full text-xs font-medium cursor-pointer whitespace-nowrap"
+              style={{ background: "var(--card)", border: "1px solid var(--border)", color: "var(--fg)" }}
+              title="多设备同步（手机 / PC / iPad）"
+            >
+              ☁️ 同步
+            </button>
+            <button
+              type="button"
               onClick={() => setWizardOpen(true)}
               className="text-xs px-2.5 py-1.5 rounded-full font-medium cursor-pointer"
               style={{
@@ -1184,7 +1299,7 @@ export default function StockHQPage() {
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span>
-                          我的持仓：{h.shares} 股 · 市值 {fmtMoney(h.shares * detailStock.price)} · 均价 {fmtMoney(h.avgCost)}
+                          我的持仓：{h.shares} 股 · 市值 {fmtMoney(h.shares * detailStock.price)} · 成本 {fmtMoney(h.avgCost)}
                         </span>
                         <span
                           className="font-semibold"
@@ -1681,7 +1796,18 @@ export default function StockHQPage() {
                     <span>每 10 秒实时更新</span>
                   </div>
                   <div className="flex flex-wrap items-end justify-between gap-3">
-                    <div className="space-y-1">
+                    <div className="space-y-1.5">
+                      <div className="text-xs tabular-nums flex flex-wrap items-baseline gap-x-2 gap-y-0.5" style={{ color: "var(--muted)" }}>
+                        <span>总成本</span>
+                        <span className="font-semibold" style={{ color: "var(--fg)" }}>
+                          US{fmtMoney(portfolioStats.totalCost)}
+                        </span>
+                        {activeRegion.currency !== "USD" && (
+                          <span>
+                            ≈ {activeRegion.symbol}{(portfolioStats.totalCost * activeFxRate).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {activeRegion.currency}
+                          </span>
+                        )}
+                      </div>
                       <div className="flex items-baseline gap-2 flex-wrap">
                         <div className="text-3xl font-semibold tracking-tight tabular-nums">
                           <RollingPrice value={portfolioStats.totalVal} />
@@ -2157,7 +2283,7 @@ export default function StockHQPage() {
                           <div className="text-sm font-semibold">
                             <RollingPrice value={val} />
                           </div>
-                          <div className="text-[11px] mt-0.5" style={{ color: "var(--muted)" }}>
+                          <div className="text-[11px] mt-0.5 tabular-nums" style={{ color: "var(--muted)" }}>
                             成本 {fmtMoney(h.avgCost)} · 现价 {fmtMoney(price)}
                           </div>
                           <div className="text-xs font-medium mt-0.5" style={{ color: pnl >= 0 ? "var(--green)" : "var(--red)" }}>
@@ -2710,6 +2836,20 @@ export default function StockHQPage() {
         ))}
       </nav>
 
+      <SyncModal
+        open={syncOpen}
+        onClose={() => setSyncOpen(false)}
+        bundle={buildSyncBundle()}
+        onImport={applySyncBundle}
+        syncKey={syncKey}
+        onChangeSyncKey={(k) => {
+          setSyncKey(k);
+          try { localStorage.setItem("personal_ws_hq_sync_key_v1", k); } catch {}
+        }}
+        cloudStatus={cloudStatus}
+        onPullNow={() => pullFromCloud()}
+        onPushNow={() => pushToCloud()}
+      />
       <OnboardingWizard
         open={wizardOpen}
         initialProfile={userProfile}
