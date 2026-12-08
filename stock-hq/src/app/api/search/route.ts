@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import yahooFinance from "yahoo-finance2";
-import { LiveStockData } from "@/lib/anchors";
-import { fetchResilientQuote } from "@/lib/liveQuote";
+import { fetchBatchQuotes } from "@/lib/liveQuote";
 
 export const dynamic = "force-dynamic";
 
@@ -12,26 +11,28 @@ export async function GET(req: NextRequest) {
   }
 
   let symbols: string[] = [];
+  const directSym = q.toUpperCase().replace(/[^A-Z0-9.-]/g, "");
+  if (directSym && directSym.length <= 6) {
+    symbols.push(directSym);
+  }
+
   try {
-    const res: any = await yahooFinance.search(q, { quotesCount: 8, newsCount: 0 });
-    symbols = (res?.quotes || [])
+    const res: any = await yahooFinance.search(q, { quotesCount: 6, newsCount: 0 });
+    const found: string[] = (res?.quotes || [])
       .filter((item: any) => item.symbol && (item.quoteType === "EQUITY" || item.quoteType === "ETF"))
       .map((item: any) => String(item.symbol).toUpperCase())
       .slice(0, 6);
+    for (const s of found) {
+      if (!symbols.includes(s)) symbols.push(s);
+    }
   } catch {
-    symbols = [];
+    // Direct ticker still works via CNBC even if Yahoo search is rate-limited
   }
 
-  if (symbols.length === 0) {
-    // Fallback: query direct ticker symbol via resilient Yahoo v8 + Google Finance
-    const cleanSym = q.toUpperCase().replace(/[^A-Z0-9.-]/g, "");
-    if (cleanSym) symbols = [cleanSym];
-  }
-
-  const fetched = await Promise.all(symbols.map((sym) => fetchResilientQuote(sym, false)));
+  const { stocks } = await fetchBatchQuotes(symbols.slice(0, 8));
 
   return NextResponse.json({
-    stocks: fetched.filter((x): x is LiveStockData => x !== null),
+    stocks,
     updatedAt: new Date().toISOString(),
   });
 }

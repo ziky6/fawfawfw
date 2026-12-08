@@ -256,14 +256,13 @@ export default function StockHQPage() {
     } catch {}
   }, [holdings]);
 
-  // Initial load + 10-second live refresh (like Wealthsimple!)
+  // Initial load + 30-second live refresh (cached on server to prevent rate limits)
   useEffect(() => {
-    fetchMarket();
     fetchHoldingsQuotes();
+    fetchMarket();
     const timer = setInterval(() => {
-      fetchHoldingsQuotes();
       fetchMarket();
-    }, 10000);
+    }, 30000);
     return () => clearInterval(timer);
   }, [fetchMarket, fetchHoldingsQuotes]);
 

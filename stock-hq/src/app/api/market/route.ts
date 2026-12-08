@@ -1,9 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import yahooFinance from "yahoo-finance2";
-import { evaluateAnchors, LiveStockData, round2 } from "@/lib/anchors";
+import { evaluateAnchors, round2 } from "@/lib/anchors";
 import { DEFENSIVE_UNIVERSE, ETF_UNIVERSE, TECH_UNIVERSE } from "@/lib/defaults";
-import { fetchGoogleNewsRss, fetchResilientQuote } from "@/lib/liveQuote";
-import { evaluateNewsCredibility, formatRelativeTime } from "@/lib/newsCredibility";
+import { fetchBatchQuotes, fetchGoogleNewsRss } from "@/lib/liveQuote";
 
 export const dynamic = "force-dynamic";
 
@@ -13,13 +11,23 @@ export async function GET(req: NextRequest) {
     .split(",")
     .map((s) => s.trim().toUpperCase())
     .filter(Boolean)
-    .slice(0, 8);
+    .slice(0, 10);
 
-  const allSymbols = Array.from(new Set([...TECH_UNIVERSE, ...DEFENSIVE_UNIVERSE, ...ETF_UNIVERSE]));
+  const allSymbols = Array.from(
+    new Set([...holdingTickers, ...TECH_UNIVERSE, ...DEFENSIVE_UNIVERSE, ...ETF_UNIVERSE])
+  );
 
-  const quotes = await Promise.all(allSymbols.map((sym) => fetchResilientQuote(sym, false)));
+  // 1 single CNBC batch request for ALL stocks + live CAD= FX + 1 Google News RSS call
+  const [batchRes, rssNews] = await Promise.all([
+    fetchBatchQuotes(allSymbols),
+    fetchGoogleNewsRss(
+      `${holdingTickers.slice(0, 4).join(" OR ") || "NVDA OR GOOG OR AAPL"} stock market`,
+      8
+    ),
+  ]);
 
-  const valid = quotes.filter((x): x is LiveStockData => x !== null);
+  const valid = batchRes.stocks;
+  const usdToCad = batchRes.usdToCad ?? 1.4254;
   const tech = valid.filter((s) => s.category === "tech");
   const defensive = valid.filter((s) => s.category === "defensive");
 
@@ -47,102 +55,14 @@ export async function GET(req: NextRequest) {
     dailyTag = "按锚低吸";
   }
 
-  // Pull live market + user holdings news & run Employee B credibility verification
-  const newsQueries = [
-    holdingTickers.length > 0 ? holdingTickers.slice(0, 5).join(" ") : "NVDA GOOG INTC AMD SNDK",
-    "AAPL MSFT JNJ SPY stock market",
-  ];
-
-  let news: {
-    title: string;
-    publisher?: string;
-    link?: string;
-    tickers: string[];
-    publishedAt?: number;
-    time: string;
-    credibility: "credible" | "caution" | "unreliable";
-    credibilityLabel: string;
-    credibilityReason: string;
-  }[] = [];
-
-  try {
-    const newsResults = await Promise.allSettled(
-      newsQueries.map((q) => yahooFinance.search(q, { newsCount: 8, quotesCount: 0 }))
-    );
-    const seen = new Set<string>();
-    const rawItems: any[] = [];
-    for (const r of newsResults) {
-      if (r.status === "fulfilled" && Array.isArray((r.value as any)?.news)) {
-        for (const n of (r.value as any).news) {
-          const key = (n.title || "").trim().toLowerCase();
-          if (!key || seen.has(key)) continue;
-          seen.add(key);
-          rawItems.push(n);
-        }
-      }
-    }
-
-    rawItems.sort((a, b) => (Number(b.providerPublishTime) || 0) - (Number(a.providerPublishTime) || 0));
-
-    news = rawItems.slice(0, 8).map((n: any) => {
-      const tsMs = n.providerPublishTime
-        ? Number(n.providerPublishTime) > 1e12
-          ? Number(n.providerPublishTime)
-          : Number(n.providerPublishTime) * 1000
-        : undefined;
-      const cred = evaluateNewsCredibility(n.title, n.publisher);
-      return {
-        title: n.title,
-        publisher: n.publisher,
-        link: n.link,
-        tickers: (n.relatedTickers || []).slice(0, 4),
-        publishedAt: tsMs,
-        time: formatRelativeTime(tsMs),
-        credibility: cred.credibility,
-        credibilityLabel: cred.credibilityLabel,
-        credibilityReason: cred.credibilityReason,
-      };
-    });
-  } catch {
-    news = [];
-  }
-
-  // Fallback to Google News RSS if Yahoo search returned empty on cloud IP
-  if (news.length === 0) {
-    const rss = await fetchGoogleNewsRss(
-      `${holdingTickers.slice(0, 3).join(" OR ") || "NVDA OR GOOG OR AAPL"} stock`,
-      8
-    );
-    const knownTickers = Array.from(new Set([...holdingTickers, ...allSymbols]));
-    news = rss.map((item) => {
-      const upperTitle = item.title.toUpperCase();
-      const matched = knownTickers.filter((tk) => upperTitle.includes(tk)).slice(0, 4);
-      return { ...item, tickers: matched };
-    });
-  }
-
-  // Fetch live USD/CAD exchange rate (Yahoo v8 chart fallback -> yahoo-finance2 -> 1.4254)
-  let usdToCad = 1.4254;
-  try {
-    const fxRes = await fetch(
-      "https://query1.finance.yahoo.com/v8/finance/chart/USDCAD=X?range=1d&interval=1d",
-      {
-        headers: { "User-Agent": "Mozilla/5.0" },
-        cache: "no-store",
-        signal: AbortSignal.timeout(3000),
-      }
-    );
-    if (fxRes.ok) {
-      const fxJson: any = await fxRes.json();
-      const p = Number(fxJson?.chart?.result?.[0]?.meta?.regularMarketPrice);
-      if (Number.isFinite(p) && p > 0) usdToCad = Math.round(p * 10000) / 10000;
-    }
-  } catch {
-    try {
-      const fx: any = await yahooFinance.quote("USDCAD=X");
-      if (fx?.regularMarketPrice) usdToCad = Math.round(fx.regularMarketPrice * 10000) / 10000;
-    } catch {}
-  }
+  // Tag each news item with matching tickers from holdings + market universe
+  const news = rssNews.map((item) => {
+    const upperTitle = item.title.toUpperCase();
+    const matched = allSymbols
+      .filter((tk) => tk.length >= 2 && new RegExp(`\\b${tk}\\b`).test(upperTitle))
+      .slice(0, 4);
+    return { ...item, tickers: matched };
+  });
 
   return NextResponse.json({
     stocks: valid,

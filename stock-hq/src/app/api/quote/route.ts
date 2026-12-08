@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { LiveStockData } from "@/lib/anchors";
-import { fetchResilientQuote } from "@/lib/liveQuote";
+import { fetchBatchQuotes, fetchResilientQuote } from "@/lib/liveQuote";
 
 export const dynamic = "force-dynamic";
 
@@ -10,21 +9,26 @@ export async function GET(req: NextRequest) {
   const multi = searchParams.get("symbols");
   const withNews = searchParams.get("news") === "1";
 
-  const list = single
-    ? [single.trim().toUpperCase()]
-    : (multi || "")
-        .split(",")
-        .map((s) => s.trim().toUpperCase())
-        .filter(Boolean)
-        .slice(0, 30);
+  if (single) {
+    const sym = single.trim().toUpperCase();
+    const stock = await fetchResilientQuote(sym, withNews);
+    return NextResponse.json({
+      stocks: stock ? [stock] : [],
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
+  const list = (multi || "")
+    .split(",")
+    .map((s) => s.trim().toUpperCase())
+    .filter(Boolean)
+    .slice(0, 40);
 
   if (list.length === 0) {
     return NextResponse.json({ stocks: [], updatedAt: new Date().toISOString() });
   }
 
-  const results = await Promise.all(list.map((sym) => fetchResilientQuote(sym, withNews)));
-  const stocks = results.filter((x): x is LiveStockData => x !== null);
-
+  const { stocks } = await fetchBatchQuotes(list);
   return NextResponse.json({
     stocks,
     updatedAt: new Date().toISOString(),
