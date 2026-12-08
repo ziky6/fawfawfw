@@ -6,8 +6,11 @@ import { DEFAULT_FAVORITES, DEFAULT_HOLDINGS, Holding } from "@/lib/defaults";
 import { GURUS, GuruMove } from "@/lib/gurus";
 import StockChart from "@/components/StockChart";
 import { GuruAvatar, StockLogo, StockTitle } from "@/components/StockLogo";
+import { WhyCard } from "@/components/WhyCard";
 import { RollingPrice } from "@/components/RollingPrice";
 import { GURU_AVATARS } from "@/lib/stockMeta";
+import { OnboardingWizard } from "@/components/OnboardingWizard";
+import { DEFAULT_FX_RATES, getRegion, RegionCode, REGIONS, UserProfile } from "@/lib/regions";
 
 type TabKey = "home" | "mine" | "recommend" | "gurus" | "search";
 
@@ -15,6 +18,8 @@ interface MarketNews {
   title: string;
   originalTitle?: string;
   publisher?: string;
+  sourceType?: "major" | "x" | "cn";
+  sourceTag?: string;
   link?: string;
   tickers: string[];
   time?: string;
@@ -35,6 +40,9 @@ interface DailyAdvice {
 
 const HOLDINGS_KEY = "ws_hq_holdings_v1";
 const FAVORITES_KEY = "ws_hq_favorites_v2";
+const PROFILE_KEY = "ws_hq_profile_v1";
+const DEFAULT_REGION: RegionCode = "CA";
+const AUTO_OPEN_WIZARD = false;
 
 function fmtMoney(v: number) {
   return (
@@ -133,6 +141,45 @@ export default function StockHQPage() {
   const [detailError, setDetailError] = useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = useState<string>("");
   const [usdToCad, setUsdToCad] = useState<number>(1.4254);
+  const [fxRates, setFxRates] = useState<Record<string, number>>(DEFAULT_FX_RATES);
+  const [userProfile, setUserProfile] = useState<UserProfile>({
+    region: DEFAULT_REGION,
+    experience: "intermediate",
+    budgetUsd: 5000,
+    etfPct: 35,
+    defPct: 25,
+    techPct: 40,
+    risk: "balanced",
+    completed: false,
+  });
+  const [wizardOpen, setWizardOpen] = useState(false);
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(PROFILE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && parsed.region) {
+          setUserProfile((prev) => ({ ...prev, ...parsed }));
+          return;
+        }
+      }
+      if (AUTO_OPEN_WIZARD) setWizardOpen(true);
+    } catch {
+      if (AUTO_OPEN_WIZARD) setWizardOpen(true);
+    }
+  }, []);
+
+  const saveProfile = useCallback((next: UserProfile) => {
+    setUserProfile(next);
+    try {
+      localStorage.setItem(PROFILE_KEY, JSON.stringify(next));
+    } catch {}
+  }, []);
+
+  const activeRegion = getRegion(userProfile.region);
+  const activeFxRate = fxRates[activeRegion.currency] || activeRegion.defaultRate;
+
   const [loading, setLoading] = useState(true);
 
   // Add / Reduce Holding Modal state
@@ -292,7 +339,10 @@ export default function StockHQPage() {
     setNewsRefreshing(true);
     try {
       const hParam = Array.from(new Set([...holdings.map((h) => h.ticker), ...favorites])).join(",");
-      const res = await fetch(`/api/market?holdings=${encodeURIComponent(hParam)}&_t=${Date.now()}`, { cache: "no-store" });
+      const res = await fetch(
+        `/api/market?holdings=${encodeURIComponent(hParam)}&region=${encodeURIComponent(userProfile.region)}&_t=${Date.now()}`,
+        { cache: "no-store" }
+      );
       if (!res.ok) return;
       const data = await res.json();
       if (Array.isArray(data.stocks)) {
@@ -302,12 +352,15 @@ export default function StockHQPage() {
       if (Array.isArray(data.news)) setNews(data.news);
       if (data.dailyAdvice) setDailyAdvice(data.dailyAdvice);
       if (typeof data.usdToCad === "number" && data.usdToCad > 0) setUsdToCad(data.usdToCad);
+      if (data.fxRates && typeof data.fxRates === "object") {
+        setFxRates((prev) => ({ ...prev, ...data.fxRates }));
+      }
       setLastUpdated(new Date().toLocaleTimeString("zh-CN", { hour12: false }));
     } finally {
       setLoading(false);
       setNewsRefreshing(false);
     }
-  }, [holdings, favorites, mergeQuotesWithFlash]);
+  }, [holdings, favorites, userProfile.region, mergeQuotesWithFlash]);
 
   const fetchHoldingsQuotes = useCallback(async () => {
     const syms = Array.from(new Set([...holdings.map((h) => h.ticker), ...favorites])).join(",");
@@ -332,7 +385,7 @@ export default function StockHQPage() {
     }, 8000);
     const marketTimer = setInterval(() => {
       fetchMarket();
-    }, 24000);
+    }, 10000);
     return () => {
       clearInterval(timer);
       clearInterval(marketTimer);
@@ -480,6 +533,141 @@ export default function StockHQPage() {
     return { buys, near, dropped };
   }, [marketStocks]);
 
+  // Personalized daily advice tailored to THIS user's actual holdings & favorites
+  const personalizedAdvice = useMemo(() => {
+    const mktStrong = recGroups.buys.filter((x) => x.ev.verdict === "strong_buy");
+    const mktDefBuys = recGroups.buys.filter((x) => x.s.category === "defensive");
+
+    // 1. User has zero holdings yet (new public/parents/friends user)
+    if (holdings.length === 0) {
+      const favQuotes = favorites.map((tk) => myQuotes[tk]).filter((x): x is LiveStockData => Boolean(x));
+      const favBuys = favQuotes.filter((q) => {
+        const v = evaluateAnchors(q).verdict;
+        return v === "strong_buy" || v === "buy";
+      });
+      if (favBuys.length > 0) {
+        const names = favBuys.slice(0, 3).map((x) => x.ticker).join("、");
+        return {
+          tag: "收藏有买点",
+          headline: `你暂未录入持仓；收藏里的 ${names} 等 ${favBuys.length} 只已到买点，可去「我的」点 + 增加开始建仓。`,
+          tone: "green" as const,
+        };
+      }
+      if (mktStrong.length > 0) {
+        const names = mktStrong.slice(0, 3).map((x) => x.s.ticker).join("、");
+        return {
+          tag: "适合建底仓",
+          headline: `你暂未录入持仓；当前全市场有 ${mktStrong.length} 只跌到深度买点（如 ${names}），可先在「我的」建底仓。`,
+          tone: "green" as const,
+        };
+      }
+      return {
+        tag: "先建持仓",
+        headline: "你暂未录入持仓；可去「我的」点 + 增加记录股票，或去「推荐」挑低估标的，我会按你的仓位定制建议。",
+        tone: "amber" as const,
+      };
+    }
+
+    // 2. Analyze THIS user's actual holdings
+    let totalVal = 0;
+    let techVal = 0;
+    let defVal = 0;
+    const myDropped5: string[] = [];
+    const myStrongBuys: string[] = [];
+    const myBuys: string[] = [];
+    const mySellAlerts: string[] = [];
+
+    for (const h of holdings) {
+      const q = myQuotes[h.ticker];
+      const price = q?.price ?? h.avgCost;
+      const val = h.shares * price;
+      totalVal += val;
+      if (q) {
+        if (q.category === "tech") techVal += val;
+        else if (q.category === "defensive") defVal += val;
+        const ev = evaluateAnchors(q);
+        if (ev.dropOver5) myDropped5.push(h.ticker);
+        else if (ev.verdict === "strong_buy") myStrongBuys.push(h.ticker);
+        else if (ev.verdict === "buy") myBuys.push(h.ticker);
+        if (h.sellTarget && price >= h.sellTarget) mySellAlerts.push(h.ticker);
+      }
+    }
+
+    const techPct = totalVal > 0 ? Math.round((techVal / totalVal) * 100) : 0;
+    const defPct = totalVal > 0 ? Math.round((defVal / totalVal) * 100) : 0;
+
+    if (mySellAlerts.length > 0) {
+      return {
+        tag: "持仓止盈提醒",
+        headline: `你持有的 ${mySellAlerts.slice(0, 2).join("、")} 已触及卖出提醒价，建议先核对止盈计划，其余持仓继续按锚点持有。`,
+        tone: "red" as const,
+      };
+    }
+
+    if (myDropped5.length > 0) {
+      return {
+        tag: "持仓跌超5%",
+        headline: `你持有的 ${myDropped5.slice(0, 3).join("、")} 今日大跌超 5%，按纪律先观望一天不急着抄底，等企稳再分批加仓。`,
+        tone: "amber" as const,
+      };
+    }
+
+    if (techPct >= 75 && defPct < 15) {
+      const defHint = mktDefBuys.length > 0 ? `（如 ${mktDefBuys.slice(0, 2).map((x) => x.s.ticker).join("、")}）` : "（如 KO、JNJ、PG）";
+      if (myStrongBuys.length > 0) {
+        return {
+          tag: "优先补防守",
+          headline: `你的科技占比偏高（${techPct}%）；手里 ${myStrongBuys.slice(0, 2).join("、")} 虽到加仓价，更建议优先配 1 股防守股${defHint}平衡波动。`,
+          tone: "amber" as const,
+        };
+      }
+      return {
+        tag: "科技仓位偏重",
+        headline: `你的科技股占比达 ${techPct}%、防守股仅 ${defPct}%，下笔资金优先补防守股${defHint}，手里科技股耐心拿稳。`,
+        tone: "amber" as const,
+      };
+    }
+
+    if (myStrongBuys.length > 0) {
+      return {
+        tag: "持仓深度买点",
+        headline: `你持有的 ${myStrongBuys.slice(0, 3).join("、")}（共 ${myStrongBuys.length} 只）已跌到深度加仓价，可按纪律每档小步加 1 股。`,
+        tone: "green" as const,
+      };
+    }
+
+    if (myBuys.length > 0) {
+      return {
+        tag: "持仓可低吸",
+        headline: `你持有的 ${myBuys.slice(0, 3).join("、")} 已触及买入锚点，可按计划小步低吸，其余持仓继续耐心拿着。`,
+        tone: "green" as const,
+      };
+    }
+
+    if (portfolioStats.pnlPct >= 15) {
+      return {
+        tag: "盈利稳拿",
+        headline: `你的 ${holdings.length} 只持仓整体浮盈 +${portfolioStats.pnlPct.toFixed(1)}%，目前均在买点上方，安心拿着不盲目追高。`,
+        tone: "green" as const,
+      };
+    }
+
+    if (mktStrong.length > 0) {
+      const names = mktStrong.slice(0, 2).map((x) => x.s.ticker).join("、");
+      return {
+        tag: "持仓平稳",
+        headline: `你的 ${holdings.length} 只持仓今日平稳（暂未到加仓价）；市场另有 ${names} 等 ${mktStrong.length} 只深度买点可关注。`,
+        tone: "amber" as const,
+      };
+    }
+
+    return {
+      tag: "耐心持有",
+      headline: dailyAdvice.headline || `你的 ${holdings.length} 只持仓运行平稳，不到锚点不追高，按纪律耐心等待。`,
+      tone: "amber" as const,
+    };
+  }, [holdings, myQuotes, favorites, recGroups, portfolioStats.pnlPct, dailyAdvice.headline]);
+
   const renderStockCard = (s: LiveStockData) => {
     const ev = evaluateAnchors(s);
     const sent = computeSentiment(s);
@@ -575,17 +763,45 @@ export default function StockHQPage() {
             ))}
           </nav>
 
-          <button
-            type="button"
-            onClick={() => {
-              fetchMarket();
-              fetchHoldingsQuotes();
-            }}
-            className="text-xs px-3 py-1.5 rounded-full font-medium cursor-pointer"
-            style={{ background: "var(--card)", border: "1px solid var(--border)" }}
-          >
-            刷新
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <select
+              aria-label="选择国家与币种"
+              value={userProfile.region}
+              onChange={(e) =>
+                saveProfile({ ...userProfile, region: e.target.value as RegionCode })
+              }
+              className="text-xs px-2.5 py-1.5 rounded-full font-medium cursor-pointer outline-none"
+              style={{ background: "var(--card)", border: "1px solid var(--border)", color: "var(--fg)" }}
+            >
+              {REGIONS.map((r) => (
+                <option key={r.code} value={r.code} style={{ background: "#141414", color: "#fff" }}>
+                  {r.flag} {r.symbol}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => setWizardOpen(true)}
+              className="text-xs px-2.5 py-1.5 rounded-full font-medium cursor-pointer"
+              style={{
+                background: "color-mix(in srgb, var(--green) 14%, transparent)",
+                color: "var(--green)",
+              }}
+            >
+              🎯 测评
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                fetchMarket();
+                fetchHoldingsQuotes();
+              }}
+              className="text-xs px-3 py-1.5 rounded-full font-medium cursor-pointer"
+              style={{ background: "var(--card)", border: "1px solid var(--border)" }}
+            >
+              刷新
+            </button>
+          </div>
         </div>
       </header>
 
@@ -666,17 +882,21 @@ export default function StockHQPage() {
                   </button>
                   <a
                     href={
-                      detailStock.googleFinanceUrl ||
-                      `https://www.google.com/finance/quote/${encodeURIComponent(detailStock.ticker)}`
+                      activeRegion.useXueqiu
+                        ? `https://xueqiu.com/S/${encodeURIComponent(detailStock.ticker.replace(".TO", ""))}`
+                        : detailStock.googleFinanceUrl ||
+                          `https://www.google.com/finance/quote/${encodeURIComponent(detailStock.ticker)}`
                     }
                     target="_blank"
                     rel="noopener noreferrer"
                     className="text-xs font-medium px-3 py-1 rounded-full"
                     style={{ background: "var(--card)", border: "1px solid var(--border)", color: "var(--fg)" }}
                   >
-                    Google Finance 实时盘口 ↗
+                    {activeRegion.useXueqiu ? "雪球行情 ↗" : "Google Finance 实时盘口 ↗"}
                   </a>
                 </div>
+
+                <WhyCard stock={detailStock} region={userProfile.region} />
 
                 <div
                   className="relative rounded-2xl p-5 sm:p-7 space-y-6"
@@ -957,7 +1177,7 @@ export default function StockHQPage() {
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 className="text-base font-semibold">今日重要新闻与影响股票</h2>
                       <span className="text-xs tabular-nums" style={{ color: "var(--muted)" }}>
-                        每 10 秒同步{lastUpdated ? ` · ${lastUpdated}` : ""}
+                        行情每 8 秒 · 新闻每 10 秒{lastUpdated ? ` · ${lastUpdated}` : ""}
                       </span>
                     </div>
                     <div className="flex items-center gap-1.5 text-xs">
@@ -1079,6 +1299,30 @@ export default function StockHQPage() {
                                   style={credibilityBadgeStyle(item.credibility)}
                                 >
                                   {item.credibilityLabel}
+                                </span>
+                              )}
+                              {item.sourceTag && (
+                                <span
+                                  className="px-2 py-0.5 rounded-full font-semibold"
+                                  style={
+                                    item.sourceType === "x"
+                                      ? {
+                                          background: "rgba(255,255,255,0.12)",
+                                          border: "1px solid rgba(255,255,255,0.22)",
+                                          color: "var(--fg)",
+                                        }
+                                      : item.sourceType === "major"
+                                      ? {
+                                          background: "rgba(59,130,246,0.16)",
+                                          color: "#60a5fa",
+                                        }
+                                      : {
+                                          background: "color-mix(in srgb, var(--fg) 8%, transparent)",
+                                          color: "var(--muted)",
+                                        }
+                                  }
+                                >
+                                  {item.sourceTag}
                                 </span>
                               )}
                               {item.publisher && <span style={{ color: "var(--muted)" }}>{item.publisher}</span>}
@@ -1289,10 +1533,14 @@ export default function StockHQPage() {
                         </div>
                         <span className="text-xs font-medium" style={{ color: "var(--muted)" }}>USD</span>
                       </div>
-                      <div className="text-sm font-medium tabular-nums" style={{ color: "var(--muted)" }}>
-                        ≈ <RollingPrice value={portfolioStats.totalVal * usdToCad} prefix="CA$" />
-                        <span className="text-xs ml-1.5 opacity-80">（汇率 {usdToCad.toFixed(4)}）</span>
-                      </div>
+                      {activeRegion.currency !== "USD" && (
+                        <div className="text-sm font-medium tabular-nums" style={{ color: "var(--muted)" }}>
+                          ≈ <RollingPrice value={portfolioStats.totalVal * activeFxRate} prefix={activeRegion.symbol} />
+                          <span className="text-xs ml-1.5 opacity-80">
+                            （{activeRegion.currencyName} · 汇率 {activeFxRate.toFixed(4)}）
+                          </span>
+                        </div>
+                      )}
                       <div
                         className="text-sm font-medium tabular-nums"
                         style={{ color: portfolioStats.pnl >= 0 ? "var(--green)" : "var(--red)" }}
@@ -1797,19 +2045,29 @@ export default function StockHQPage() {
                   {recView === "menu" && (
                     <>
                       <div
-                        className="rounded-2xl p-5 sm:p-6 space-y-2"
+                        className="rounded-2xl p-5 sm:p-6 space-y-2.5"
                         style={{ background: "var(--card)", border: "1px solid var(--border)" }}
                       >
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs" style={{ color: "var(--muted)" }}>今日判断</span>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs" style={{ color: "var(--muted)" }}>
+                            今日专属判断（按你的持仓定制）
+                          </span>
                           <span
-                            className="px-2.5 py-0.5 rounded-full text-xs font-semibold"
-                            style={{ background: "color-mix(in srgb, var(--amber) 16%, transparent)", color: "var(--amber)" }}
+                            className="px-2.5 py-0.5 rounded-full text-xs font-semibold shrink-0"
+                            style={
+                              personalizedAdvice.tone === "green"
+                                ? { background: "color-mix(in srgb, var(--green) 16%, transparent)", color: "var(--green)" }
+                                : personalizedAdvice.tone === "red"
+                                ? { background: "color-mix(in srgb, var(--red) 16%, transparent)", color: "var(--red)" }
+                                : { background: "color-mix(in srgb, var(--amber) 16%, transparent)", color: "var(--amber)" }
+                            }
                           >
-                            {dailyAdvice.tag}
+                            {personalizedAdvice.tag}
                           </span>
                         </div>
-                        <p className="text-lg sm:text-xl font-semibold tracking-tight leading-snug">{dailyAdvice.headline}</p>
+                        <p className="text-base sm:text-lg font-semibold tracking-tight leading-snug">
+                          {personalizedAdvice.headline}
+                        </p>
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
@@ -2296,6 +2554,46 @@ export default function StockHQPage() {
           </button>
         ))}
       </nav>
+
+      <OnboardingWizard
+        open={wizardOpen}
+        initialProfile={userProfile}
+        fxRates={fxRates}
+        marketStocks={marketStocks}
+        onSkip={(reg) => {
+          saveProfile({ ...userProfile, region: reg, completed: true });
+          setWizardOpen(false);
+        }}
+        onComplete={({ profile, addFavorites, addHoldings }) => {
+          saveProfile(profile);
+          if (addFavorites.length > 0) {
+            setFavorites((prev) => Array.from(new Set([...addFavorites, ...prev])));
+          }
+          if (addHoldings.length > 0) {
+            setHoldings((prev) => {
+              const next = [...prev];
+              for (const item of addHoldings) {
+                const idx = next.findIndex((h) => h.ticker === item.ticker);
+                if (idx >= 0) {
+                  const cur = next[idx];
+                  const newSh = Math.round((cur.shares + item.shares) * 1000) / 1000;
+                  const newCost = Math.round(((cur.shares * cur.avgCost + item.shares * item.avgCost) / newSh) * 100) / 100;
+                  next[idx] = { ...cur, shares: newSh, avgCost: newCost };
+                } else {
+                  next.push({
+                    ticker: item.ticker,
+                    shares: item.shares,
+                    avgCost: item.avgCost,
+                    targetShares: Math.max(1, Math.ceil(item.shares * 2)),
+                  });
+                }
+              }
+              return next;
+            });
+          }
+          setWizardOpen(false);
+        }}
+      />
     </div>
   );
 }

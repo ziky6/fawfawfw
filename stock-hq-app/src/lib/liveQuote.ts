@@ -1,7 +1,8 @@
 import { classifyHorizon, LiveStockData, round2 } from "./anchors";
 import { getGoogleFinanceUrl } from "./googleFinance";
 import { evaluateNewsCredibility, formatRelativeTime } from "./newsCredibility";
-import { analyzeNewsImpact, translateHeadlinesToZh } from "./newsIntel";
+import { analyzeNewsImpact, cleanZhHeadline, translateHeadlinesToZh } from "./newsIntel";
+import { STOCK_CN_NAMES } from "./stockMeta";
 
 const BROWSER_UA =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
@@ -51,20 +52,22 @@ export function fromCnbcSymbol(cnbcSym: string): string {
  */
 export async function fetchCnbcBatch(
   symbols: string[]
-): Promise<{ stocks: Map<string, LiveStockData>; usdToCad: number | null }> {
+): Promise<{ stocks: Map<string, LiveStockData>; usdToCad: number | null; fxRates: Record<string, number> }> {
   const unique = Array.from(
     new Set(symbols.map((s) => s.trim().toUpperCase()).filter(Boolean))
   );
   const stocks = new Map<string, LiveStockData>();
   let usdToCad: number | null = null;
+  const fxRates: Record<string, number> = { USD: 1 };
+  const FX_SYMS = ["CAD=", "CNY=", "USDAUD=", "HKD=", "USDGBP="];
 
   const chunks: string[][] = [];
   if (unique.length === 0) {
-    chunks.push(["CAD="]);
+    chunks.push(FX_SYMS);
   } else {
-    for (let i = 0; i < unique.length; i += 30) {
-      const slice = unique.slice(i, i + 30).map(toCnbcSymbol);
-      if (i === 0) slice.push("CAD=");
+    for (let i = 0; i < unique.length; i += 25) {
+      const slice = unique.slice(i, i + 25).map(toCnbcSymbol);
+      if (i === 0) slice.push(...FX_SYMS);
       chunks.push(slice);
     }
   }
@@ -96,7 +99,30 @@ export async function fetchCnbcBatch(
           const rawSym = String(q.symbol || "").toUpperCase();
           if (rawSym === "CAD=") {
             const fx = parseNum(q.last);
-            if (fx && fx > 0.5 && fx < 3) usdToCad = Math.round(fx * 10000) / 10000;
+            if (fx && fx > 0.5 && fx < 3) {
+              usdToCad = Math.round(fx * 10000) / 10000;
+              fxRates.CAD = usdToCad;
+            }
+            continue;
+          }
+          if (rawSym === "CNY=") {
+            const fx = parseNum(q.last);
+            if (fx && fx > 4 && fx < 12) fxRates.CNY = Math.round(fx * 10000) / 10000;
+            continue;
+          }
+          if (rawSym === "USDAUD=") {
+            const fx = parseNum(q.last);
+            if (fx && fx > 0.8 && fx < 3) fxRates.AUD = Math.round(fx * 10000) / 10000;
+            continue;
+          }
+          if (rawSym === "HKD=") {
+            const fx = parseNum(q.last);
+            if (fx && fx > 6 && fx < 10) fxRates.HKD = Math.round(fx * 10000) / 10000;
+            continue;
+          }
+          if (rawSym === "USDGBP=") {
+            const fx = parseNum(q.last);
+            if (fx && fx > 0.4 && fx < 2) fxRates.GBP = Math.round(fx * 10000) / 10000;
             continue;
           }
 
@@ -199,7 +225,7 @@ export async function fetchCnbcBatch(
     })
   );
 
-  return { stocks, usdToCad };
+  return { stocks, usdToCad, fxRates };
 }
 
 /**
@@ -241,14 +267,24 @@ async function fetchYahooMAs(
 /**
  * Live news via Google News RSS (never blocked on Vercel) + Employee B credibility check.
  */
+const FINANCE_RE =
+  /\b(stock|stocks|market|markets|wall street|nasdaq|s&p|dow|fed|federal reserve|rate|rates|inflation|tariff|tariffs|economy|economic|earnings|chip|chips|semiconductor|ai|nvidia|nvda|amd|google|alphabet|apple|aapl|microsoft|msft|tesla|tsla|meta|amazon|amzn|intel|sandisk|broadcom|tsmc|bank|jpmorgan|goldman|etf|bond|yield|oil|gold|crypto|bitcoin|ipo|merger|valuation|shares|investor|investors|bull|bear|rally|selloff|plunge)\b|美股|股市|纳斯达克|标普|美联储|加息|降息|英伟达|谷歌|苹果|微软|特斯拉|闪迪|芯片|财报|科技股/i;
+
 export async function fetchGoogleNewsRss(
   query: string,
-  limit = 8
+  limit = 8,
+  options?: {
+    lang?: "zh" | "en";
+    forceSourceType?: "major" | "x" | "cn";
+    requireFinanceKeyword?: boolean;
+  }
 ): Promise<
   {
     title: string;
     originalTitle?: string;
     publisher?: string;
+    sourceType?: "major" | "x" | "cn";
+    sourceTag?: string;
     link?: string;
     publishedAt?: number;
     time: string;
@@ -260,10 +296,16 @@ export async function fetchGoogleNewsRss(
     impactSummary?: string;
   }[]
 > {
+  const lang = options?.lang || "zh";
+  const localeParams =
+    lang === "en"
+      ? "hl=en-US&gl=US&ceid=US:en"
+      : "hl=zh-CN&gl=CN&ceid=CN:zh-Hans";
+
   const fetchRssOnce = async (q: string) => {
     const url = `https://news.google.com/rss/search?q=${encodeURIComponent(
       q
-    )}&hl=en-US&gl=US&ceid=US:en`;
+    )}&${localeParams}`;
     const res = await fetch(url, {
       headers: { "User-Agent": BROWSER_UA },
       cache: "no-store",
@@ -287,6 +329,7 @@ export async function fetchGoogleNewsRss(
         .replace(/&amp;/g, "&")
         .replace(/&quot;/g, '"')
         .replace(/&#39;/g, "'")
+        .replace(/https?:\/\/t\.co\/\S+/g, "")
         .trim();
       let publisher = (sourceMatch?.[1] || "").replace(/&amp;/g, "&").trim();
       if (!publisher && rawTitle.includes(" - ")) {
@@ -294,22 +337,48 @@ export async function fetchGoogleNewsRss(
         publisher = parts.pop() || "";
         rawTitle = parts.join(" - ");
       }
-      if (!rawTitle) continue;
-      // Filter out non-news quote/options/index-quote pages
+      rawTitle = cleanZhHeadline(rawTitle);
+      if (rawTitle.length > 155) rawTitle = rawTitle.slice(0, 152).trim() + "…";
+      if (!rawTitle || rawTitle.length < 10) continue;
+
+      // Filter out non-news quote/options/diary pages
       if (
-        /Stock Price,?\s*News,?\s*Quote|Stock Price and Data|\b(call|put)\s*\([A-Z]{1,5}\d{6}[CP]\d+\)|^(Nasdaq 100|Dow Jones|S&P 500|Russell 2000)\s+Index(\s*-|$)/i.test(
+        /Stock Price,?\s*News,?\s*Quote|Stock Price and Data|\b(call|put)\s*\([A-Z]{1,5}\d{6}[CP]\d+\)|^(Nasdaq 100|Dow Jones|S&P 500|Russell 2000)\s+Index(\s*-|$)|小记录/i.test(
           rawTitle
         )
       ) {
         continue;
       }
+
+      if (options?.requireFinanceKeyword && !FINANCE_RE.test(rawTitle)) {
+        continue;
+      }
+
+      const pubLower = publisher.toLowerCase();
+      const isX =
+        options?.forceSourceType === "x" ||
+        pubLower === "x" ||
+        pubLower === "twitter" ||
+        pubLower.includes("x.com");
+      const sourceType: "major" | "x" | "cn" = isX
+        ? "x"
+        : options?.forceSourceType || (lang === "zh" ? "cn" : "major");
+      const sourceTag =
+        sourceType === "x"
+          ? "𝕏 X 平台"
+          : sourceType === "major"
+          ? "📰 权威大报"
+          : "🇨🇳 中文财经";
+
       const tsMs = pubDateMatch?.[1] ? Date.parse(pubDateMatch[1]) : undefined;
-      const cred = evaluateNewsCredibility(rawTitle, publisher);
+      const cred = evaluateNewsCredibility(rawTitle, publisher, sourceType);
       const impact = analyzeNewsImpact(rawTitle);
       items.push({
         title: rawTitle,
         originalTitle: rawTitle,
-        publisher: publisher || "Google News",
+        publisher: isX ? "X (Twitter)" : publisher || (lang === "zh" ? "财经快讯" : "Major News"),
+        sourceType,
+        sourceTag,
         link: linkMatch?.[1]?.trim(),
         publishedAt: Number.isFinite(tsMs) ? tsMs : 0,
         time: formatRelativeTime(Number.isFinite(tsMs) ? tsMs : undefined),
@@ -356,7 +425,7 @@ export async function fetchGoogleNewsRss(
  */
 export async function fetchBatchQuotes(
   symbols: string[]
-): Promise<{ stocks: LiveStockData[]; usdToCad: number | null }> {
+): Promise<{ stocks: LiveStockData[]; usdToCad: number | null; fxRates: Record<string, number> }> {
   const cleanList = Array.from(
     new Set(symbols.map((s) => s.trim().toUpperCase()).filter(Boolean))
   );
@@ -374,9 +443,11 @@ export async function fetchBatchQuotes(
   }
 
   let usdToCad: number | null = null;
+  let fxRates: Record<string, number> = { USD: 1 };
   if (missing.length > 0) {
     const batch = await fetchCnbcBatch(missing);
     usdToCad = batch.usdToCad;
+    fxRates = batch.fxRates;
     for (const [k, v] of batch.stocks.entries()) {
       resultMap.set(k, v);
     }
@@ -384,13 +455,14 @@ export async function fetchBatchQuotes(
     // Still grab live FX cheaply if needed
     const fxBatch = await fetchCnbcBatch([]);
     usdToCad = fxBatch.usdToCad;
+    fxRates = fxBatch.fxRates;
   }
 
   const stocks = cleanList
     .map((sym) => resultMap.get(sym))
     .filter((x): x is LiveStockData => Boolean(x));
 
-  return { stocks, usdToCad };
+  return { stocks, usdToCad, fxRates };
 }
 
 /**
@@ -465,9 +537,11 @@ export async function fetchResilientQuote(
 
   if (!includeDetails) return base;
 
+  const cnHint = STOCK_CN_NAMES[clean];
+  const detailNewsQuery = cnHint ? `(${clean} OR ${cnHint}) 美股 when:7d` : `${clean} 美股 when:7d`;
   const [earnRes, gNewsRes, maRes] = await Promise.allSettled([
     fetchNasdaqEarnings(clean),
-    fetchGoogleNewsRss(`${clean} stock`, 3),
+    fetchGoogleNewsRss(detailNewsQuery, 3),
     fetchYahooMAs(clean),
   ]);
 

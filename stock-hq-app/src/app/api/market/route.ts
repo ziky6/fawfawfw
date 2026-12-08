@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { evaluateAnchors, round2 } from "@/lib/anchors";
 import { DEFENSIVE_UNIVERSE, ETF_UNIVERSE, TECH_UNIVERSE } from "@/lib/defaults";
 import { fetchBatchQuotes, fetchGoogleNewsRss } from "@/lib/liveQuote";
+import { STOCK_CN_NAMES } from "@/lib/stockMeta";
 
 export const dynamic = "force-dynamic";
 
@@ -17,19 +18,50 @@ export async function GET(req: NextRequest) {
     new Set([...holdingTickers, ...TECH_UNIVERSE, ...DEFENSIVE_UNIVERSE, ...ETF_UNIVERSE])
   );
 
-  // 1 single CNBC batch request for ALL stocks + live CAD= FX + 2 parallel fresh 24h Google News RSS feeds
-  const holdingsQuery = `(${holdingTickers.slice(0, 5).join(" OR ") || "NVDA OR GOOG OR AAPL OR AMD"}) stock when:1d`;
-  const marketQuery = `(S&P 500 OR Nasdaq OR Fed OR Wall Street OR AI stocks) market news when:1d`;
-  const [batchRes, holdingsNews, marketNews] = await Promise.all([
-    fetchBatchQuotes(allSymbols),
-    fetchGoogleNewsRss(holdingsQuery, 8),
-    fetchGoogleNewsRss(marketQuery, 8),
-  ]);
+  const region = (req.nextUrl.searchParams.get("region") || "CA").trim().toUpperCase();
+
+  let batchRes: Awaited<ReturnType<typeof fetchBatchQuotes>>;
+  let feedA: Awaited<ReturnType<typeof fetchGoogleNewsRss>> = [];
+  let feedB: Awaited<ReturnType<typeof fetchGoogleNewsRss>> = [];
+
+  if (region === "CN") {
+    // China Mainland: native Chinese financial media
+    const cnTerms = holdingTickers
+      .slice(0, 5)
+      .map((tk) => STOCK_CN_NAMES[tk] || tk);
+    const holdingsQuery = `(${cnTerms.length > 0 ? cnTerms.join(" OR ") : "英伟达 OR 谷歌 OR 苹果 OR AMD OR 特斯拉"}) 美股 when:1d`;
+    const marketQuery = `(美股 OR 纳斯达克 OR 标普500 OR 美联储 OR AI芯片) when:1d`;
+    [batchRes, feedA, feedB] = await Promise.all([
+      fetchBatchQuotes(allSymbols),
+      fetchGoogleNewsRss(holdingsQuery, 8, { lang: "zh", forceSourceType: "cn" }),
+      fetchGoogleNewsRss(marketQuery, 8, { lang: "zh", forceSourceType: "cn" }),
+    ]);
+  } else {
+    // Overseas (CA/AU/US/HK/GB): Major authoritative Western newspapers (CNN, NYTimes, Reuters, WSJ, Bloomberg, CNBC, FT, BBC) + X (Twitter) buzz
+    const majorQuery = `(site:cnn.com OR site:nytimes.com OR site:reuters.com OR site:bloomberg.com OR site:wsj.com OR site:cnbc.com OR site:ft.com OR site:bbc.com) (stock OR stocks OR "Wall Street" OR Nasdaq OR "S&P 500" OR Fed OR Nvidia OR Tesla OR AMD OR Google OR AI) when:2d`;
+    const xQuery = `site:x.com (stock OR Nasdaq OR NVDA OR TSLA OR AMD OR GOOG OR Fed OR earnings OR "Wall Street") when:2d`;
+    [batchRes, feedA, feedB] = await Promise.all([
+      fetchBatchQuotes(allSymbols),
+      fetchGoogleNewsRss(majorQuery, 9, {
+        lang: "en",
+        forceSourceType: "major",
+        requireFinanceKeyword: true,
+      }),
+      fetchGoogleNewsRss(xQuery, 4, {
+        lang: "en",
+        forceSourceType: "x",
+        requireFinanceKeyword: true,
+      }),
+    ]);
+  }
 
   const seenNews = new Set<string>();
-  const rssNews = [...holdingsNews, ...marketNews]
+  const rssNews = [...feedA, ...feedB]
     .filter((item) => {
-      const k = item.title.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]/g, "").slice(0, 60);
+      const k = (item.originalTitle || item.title)
+        .toLowerCase()
+        .replace(/[^a-z0-9\u4e00-\u9fa5]/g, "")
+        .slice(0, 60);
       if (seenNews.has(k)) return false;
       seenNews.add(k);
       return true;
@@ -80,6 +112,7 @@ export async function GET(req: NextRequest) {
       stocks: valid,
       news,
       usdToCad,
+      fxRates: batchRes.fxRates,
       dailyAdvice: {
         tag: dailyTag,
         headline: dailyHeadline,

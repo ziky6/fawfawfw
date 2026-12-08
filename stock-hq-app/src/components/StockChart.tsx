@@ -26,6 +26,18 @@ function fmtMoney(v: number) {
   return "$" + Number(v).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
+function formatLocalBarTime(ms: number, range: RangeKey): string {
+  if (!Number.isFinite(ms) || ms <= 0) return "";
+  const d = new Date(ms);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  if (range === "1D" || range === "1W") return `${m}-${day} ${hh}:${mm}`;
+  return `${y}-${m}-${day}`;
+}
+
 export default function StockChart({
   ticker,
   buyAnchorPrice,
@@ -48,7 +60,13 @@ export default function StockChart({
       .then((r) => (r.ok ? r.json() : { points: [] }))
       .then((data) => {
         if (!cancelled) {
-          setPoints(Array.isArray(data.points) ? data.points : []);
+          const raw: ChartPoint[] = Array.isArray(data.points) ? data.points : [];
+          setPoints(
+            raw.map((p) => ({
+              ...p,
+              timeLabel: p.t ? formatLocalBarTime(p.t, range) : p.timeLabel,
+            }))
+          );
         }
       })
       .catch(() => {

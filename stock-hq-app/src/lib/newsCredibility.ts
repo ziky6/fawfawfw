@@ -7,6 +7,11 @@ export interface NewsCredibilityResult {
 }
 
 const TIER1_PUBLISHERS = [
+  "cnn",
+  "cnn business",
+  "the new york times",
+  "new york times",
+  "nytimes",
   "reuters",
   "bloomberg",
   "wall street journal",
@@ -14,13 +19,13 @@ const TIER1_PUBLISHERS = [
   "financial times",
   "cnbc",
   "associated press",
+  "ap news",
   "ap finance",
   "barron's",
   "barrons",
   "dow jones",
   "marketwatch",
   "bbc",
-  "the new york times",
   "sec",
   "investor's business daily",
   "yahoo finance",
@@ -58,11 +63,11 @@ const PAID_WIRE_PUBLISHERS = [
 ];
 
 const FAKE_OR_CLICKBAIT_PATTERNS: RegExp[] = [
-  /\b(10x|100x|1000%|500%|guaranteed|millionaire|billionaire maker)\b/i,
+  /\b(10x|100x|1000%|500%|guaranteed|millionaire|billionaire maker|not investment advice|yolo)\b/i,
   /\b(secret stock|buy now before|last chance|crash tomorrow|next nvidia|next tesla|urgent alert|shocking truth|wall street doesn't want you to know)\b/i,
-  /\b(skyrocket|to the moon|explosive gains|get rich|free money|can't lose)\b/i,
+  /\b(skyrocket|to the moon|explosive gains|get rich|free money|can't lose|absolutely insane)\b/i,
   /(暴涨\s*10\s*倍|必涨|稳赚|明天崩盘|绝密内幕|惊天大瓜|再不买就晚了|散户快跑|主力拉升|百倍股|内部消息)/,
-  /!{2,}|\?{2,}/,
+  /!{2,}|\?{2,}|🚨/,
 ];
 
 const RUMOR_OR_SPECULATION_PATTERNS: RegExp[] = [
@@ -72,13 +77,15 @@ const RUMOR_OR_SPECULATION_PATTERNS: RegExp[] = [
 
 export function evaluateNewsCredibility(
   title: string,
-  publisher?: string
+  publisher?: string,
+  sourceType?: "major" | "x" | "cn"
 ): NewsCredibilityResult {
   const t = (title || "").trim();
   const pubRaw = (publisher || "").trim();
   const pub = pubRaw.toLowerCase();
 
-  const isTier1 = TIER1_PUBLISHERS.some((p) => pub.includes(p));
+  const isX = sourceType === "x" || pub === "x" || pub === "twitter" || pub.includes("x.com");
+  const isTier1 = !isX && TIER1_PUBLISHERS.some((p) => pub.includes(p));
   const isOpinion = OPINION_OR_BLOG_PUBLISHERS.some((p) => pub.includes(p));
   const isPaidWire = PAID_WIRE_PUBLISHERS.some((p) => pub.includes(p));
 
@@ -87,9 +94,25 @@ export function evaluateNewsCredibility(
 
   // Count excessive ALL-CAPS hype words in English titles (e.g. "URGENT CRASH BUY NOW")
   const allCapsWords = (t.match(/\b[A-Z]{4,}\b/g) || []).filter(
-    (w) => !["NVDA", "GOOG", "GOOGL", "AAPL", "MSFT", "TSLA", "AMZN", "META", "INTC", "SNDK", "SPMO", "NAND", "DRAM", "FOMC", "USPS", "NYSE", "NASDAQ", "AI", "CEO", "CFO", "ETF", "SEC", "FED", "CPI", "GDP", "EPS", "USD", "CAD"].includes(w)
+    (w) => !["NVDA", "GOOG", "GOOGL", "AAPL", "MSFT", "TSLA", "AMZN", "META", "INTC", "SNDK", "SPMO", "NAND", "DRAM", "FOMC", "USPS", "NYSE", "NASDAQ", "AI", "CEO", "CFO", "ETF", "SEC", "FED", "CPI", "GDP", "EPS", "USD", "CAD", "CNBC", "WSJ", "NDTV", "SEMI"].includes(w)
   );
   const excessiveCaps = allCapsWords.length >= 3;
+
+  // 0. Special strict audit for X (Twitter) social platform posts
+  if (isX) {
+    if (hasClickbait || excessiveCaps || /\b(calls|puts|bought \$|sold \$)\b/i.test(t)) {
+      return {
+        credibility: "unreliable",
+        credibilityLabel: "不可信/标题党",
+        credibilityReason: "来源：𝕏 X 平台社交发帖，含夸张/情绪化或个人晒单措辞，未经权威报社核实，切勿据此交易",
+      };
+    }
+    return {
+      credibility: "caution",
+      credibilityLabel: "存疑/传闻",
+      credibilityReason: "来源：𝕏 X 平台实时动态，属社交媒体消息，需与 CNN / NYTimes / 路透等权威大报交叉核实真假",
+    };
+  }
 
   // 1. High-risk / Unreliable / Clickbait
   if (hasClickbait || excessiveCaps) {
@@ -124,7 +147,7 @@ export function evaluateNewsCredibility(
       credibility: "caution",
       credibilityLabel: "存疑/传闻",
       credibilityReason: isTier1
-        ? `虽由 ${pubRaw} 报道，但属「据称/传闻/未证实」阶段，需等官方落地`
+        ? `虽由权威大报 ${pubRaw} 报道，但属「据称/传闻/未证实」阶段，需等官方落地`
         : `消息含传闻或推测性质（${pubRaw || "未知来源"}），尚未经官方确认`,
     };
   }
@@ -150,7 +173,7 @@ export function evaluateNewsCredibility(
     return {
       credibility: "credible",
       credibilityLabel: "可信",
-      credibilityReason: `权威财经信源（${pubRaw}），事实表述清晰`,
+      credibilityReason: `国际权威大报信源（${pubRaw}），经过正规采编核实，事实表述清晰`,
     };
   }
 
