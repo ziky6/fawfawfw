@@ -1,12 +1,16 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { computeSentiment, evaluateAnchors, EvaluationResult, LiveStockData } from "@/lib/anchors";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { computeSentiment, evaluateAnchors, EvaluationResult, LiveStockData, predictTodayMove } from "@/lib/anchors";
+import { getSavedCalibrationMultiplier, getYesterdayPredBadge } from "@/lib/dailyReview";
 import { DEFAULT_FAVORITES, DEFAULT_HOLDINGS, Holding } from "@/lib/defaults";
 import { GURUS, GuruMove } from "@/lib/gurus";
 import StockChart from "@/components/StockChart";
 import { GuruAvatar, StockLogo, StockTitle } from "@/components/StockLogo";
 import { WhyCard } from "@/components/WhyCard";
+import { DeepBuyAnalyzer } from "@/components/DeepBuyAnalyzer";
+import { DailyReviewCard } from "@/components/DailyReviewCard";
+import { SplashScreen } from "@/components/SplashScreen";
 import { RollingPrice } from "@/components/RollingPrice";
 import { GURU_AVATARS } from "@/lib/stockMeta";
 import { OnboardingWizard } from "@/components/OnboardingWizard";
@@ -189,13 +193,15 @@ export default function StockHQPage() {
   const [addPrice, setAddPrice] = useState("");
   const [addShares, setAddShares] = useState("1");
   const [addFetching, setAddFetching] = useState(false);
+  const addPriceEditedRef = useRef(false);
 
   const [reduceTicker, setReduceTicker] = useState("");
   const [reduceShares, setReduceShares] = useState("1");
 
-  // Auto-lookup live Google Finance quote when typing ticker in Add modal
+  // Auto-lookup live quote ONLY when ticker changes (never overwrite user's typed buy price on live ticks)
   useEffect(() => {
     if (tradeMode !== "add") return;
+    addPriceEditedRef.current = false;
     const tk = addTicker.trim().toUpperCase();
     if (!tk) {
       setAddFoundName("");
@@ -206,27 +212,31 @@ export default function StockHQPage() {
     const cached = myQuotes[tk] || marketStocks.find((s) => s.ticker === tk);
     if (cached) {
       setAddFoundName(cached.name);
-      setAddPrice(cached.price.toFixed(2));
+      if (!addPriceEditedRef.current) setAddPrice(cached.price.toFixed(2));
     }
     setAddFetching(true);
+    let cancelled = false;
     const t = setTimeout(async () => {
       try {
         const res = await fetch(`/api/quote?symbol=${encodeURIComponent(tk)}`, { cache: "no-store" });
-        if (res.ok) {
+        if (res.ok && !cancelled) {
           const data = await res.json();
           const st: LiveStockData | undefined = data.stocks?.[0];
           if (st) {
             setAddFoundName(st.name);
-            setAddPrice(st.price.toFixed(2));
+            if (!addPriceEditedRef.current) setAddPrice(st.price.toFixed(2));
             setMyQuotes((prev) => ({ ...prev, [st.ticker]: st }));
           }
         }
       } finally {
-        setAddFetching(false);
+        if (!cancelled) setAddFetching(false);
       }
     }, 350);
-    return () => clearTimeout(t);
-  }, [addTicker, tradeMode, marketStocks, myQuotes]);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [addTicker, tradeMode]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const confirmAddHolding = () => {
     const tk = addTicker.trim().toUpperCase();
@@ -671,6 +681,8 @@ export default function StockHQPage() {
   const renderStockCard = (s: LiveStockData) => {
     const ev = evaluateAnchors(s);
     const sent = computeSentiment(s);
+    const pred = predictTodayMove(s, getSavedCalibrationMultiplier("personal_"));
+    const yPred = getYesterdayPredBadge(s, "personal_");
     return (
       <button
         key={s.ticker}
@@ -690,6 +702,29 @@ export default function StockHQPage() {
               <span className="px-2 py-0.5 rounded-full text-[11px] font-medium" style={sentimentBadgeStyle(sent.tone)}>
                 {sent.label}
               </span>
+              <span
+                title={pred.formulaNote}
+                className="px-2 py-0.5 rounded-full text-[11px] font-semibold tabular-nums whitespace-nowrap shrink-0"
+                style={{
+                  background: `color-mix(in srgb, ${pred.up ? "var(--green)" : "var(--red)"} 13%, transparent)`,
+                  color: pred.up ? "var(--green)" : "var(--red)",
+                  border: `1px solid color-mix(in srgb, ${pred.up ? "var(--green)" : "var(--red)"} 32%, transparent)`,
+                }}
+              >
+                今{pred.label}
+              </span>
+              {yPred && (
+                <span
+                  title={yPred.tooltip}
+                  className="px-2 py-0.5 rounded-full text-[11px] font-medium tabular-nums whitespace-nowrap shrink-0"
+                  style={{
+                    background: `color-mix(in srgb, ${yPred.hit ? "var(--green)" : "var(--red)"} 10%, transparent)`,
+                    color: yPred.hit ? "var(--green)" : "var(--red)",
+                  }}
+                >
+                  {yPred.shortLabel}
+                </span>
+              )}
             </div>
           </div>
         </div>
@@ -707,6 +742,7 @@ export default function StockHQPage() {
 
   return (
     <div className="min-h-screen pb-20 sm:pb-8">
+      <SplashScreen />
       {/* Top Bar */}
       <header
         className="sticky top-0 z-30 backdrop-blur"
@@ -898,6 +934,8 @@ export default function StockHQPage() {
 
                 <WhyCard stock={detailStock} region={userProfile.region} />
 
+                <DeepBuyAnalyzer stock={detailStock} ev={ev} holdings={holdings} priceMap={Object.fromEntries(Object.entries(myQuotes).map(([k, v]) => [k, v.price]))} mode="us" />
+
                 <div
                   className="relative rounded-2xl p-5 sm:p-7 space-y-6"
                   style={{ background: "var(--card)", border: "1px solid var(--border)" }}
@@ -951,6 +989,22 @@ export default function StockHQPage() {
                         >
                           {fmtPct(detailStock.dayChg)} {detailStock.marketSession || "今日"}
                         </span>
+                        {(() => {
+                          const dp = predictTodayMove(detailStock, getSavedCalibrationMultiplier("personal_"));
+                          return (
+                            <span
+                              title={dp.formulaNote}
+                              className="px-2.5 py-0.5 rounded-full text-xs font-semibold tabular-nums whitespace-nowrap"
+                              style={{
+                                background: `color-mix(in srgb, ${dp.up ? "var(--green)" : "var(--red)"} 14%, transparent)`,
+                                color: dp.up ? "var(--green)" : "var(--red)",
+                                border: `1px solid color-mix(in srgb, ${dp.up ? "var(--green)" : "var(--red)"} 34%, transparent)`,
+                              }}
+                            >
+                              今日{dp.label}
+                            </span>
+                          );
+                        })()}
                       </div>
                       {detailStock.extendedTime && (
                         <div className="text-xs tabular-nums" style={{ color: "var(--muted)" }}>
@@ -962,13 +1016,29 @@ export default function StockHQPage() {
 
                     <div className="flex flex-col items-start sm:items-end gap-1.5">
                       <span className="text-xs" style={{ color: "var(--muted)" }}>
-                        适合买吗（员工 D） · 趋势
+                        适合买吗 · 今日预测 · 趋势
                       </span>
-                      <div className="flex items-center gap-2">
-                        <span className="px-4 py-2 rounded-full text-base font-semibold" style={verdictBadgeStyle(ev.verdict)}>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="px-4 py-2 rounded-full text-base font-semibold whitespace-nowrap" style={verdictBadgeStyle(ev.verdict)}>
                           {ev.verdictText}
                         </span>
-                        <span className="px-4 py-2 rounded-full text-base font-semibold" style={sentimentBadgeStyle(sent.tone)}>
+                        {(() => {
+                          const dp = predictTodayMove(detailStock, getSavedCalibrationMultiplier("personal_"));
+                          return (
+                            <span
+                              title={dp.formulaNote}
+                              className="px-3.5 py-2 rounded-full text-sm font-semibold tabular-nums whitespace-nowrap"
+                              style={{
+                                background: `color-mix(in srgb, ${dp.up ? "var(--green)" : "var(--red)"} 15%, transparent)`,
+                                color: dp.up ? "var(--green)" : "var(--red)",
+                                border: `1px solid color-mix(in srgb, ${dp.up ? "var(--green)" : "var(--red)"} 38%, transparent)`,
+                              }}
+                            >
+                              {dp.label}
+                            </span>
+                          );
+                        })()}
+                        <span className="px-4 py-2 rounded-full text-base font-semibold whitespace-nowrap" style={sentimentBadgeStyle(sent.tone)}>
                           {sent.label}
                         </span>
                       </div>
@@ -1172,6 +1242,7 @@ export default function StockHQPage() {
             {/* TAB 1: 首页 */}
             {tab === "home" && (
               <section className="space-y-6">
+                <DailyReviewCard stocks={marketStocks} favorites={favorites} allQuotes={myQuotes} onOpenStock={openDetail} onGoSearch={() => setTab("search")} mode="us" storagePrefix="personal_" />
                 <div className="space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
@@ -1634,7 +1705,7 @@ export default function StockHQPage() {
                                 type="number"
                                 step="0.01"
                                 value={addPrice}
-                                onChange={(e) => setAddPrice(e.target.value)}
+                                onChange={(e) => { addPriceEditedRef.current = true; setAddPrice(e.target.value); }}
                                 placeholder="0.00"
                                 className="w-20 px-2 py-1 rounded-lg text-sm font-semibold text-right tabular-nums focus:outline-none"
                                 style={{ background: "var(--bg)", border: "1px solid var(--border)" }}

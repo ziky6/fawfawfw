@@ -243,3 +243,43 @@ export function computeSentiment(stock: LiveStockData): {
   if (score <= -1) return { label: "看跌", tone: "bear" };
   return { label: "震荡", tone: "neutral" };
 }
+
+export function predictTodayMove(
+  stock: LiveStockData,
+  calMultiplier = 1.0
+): {
+  pct: number;
+  label: string;
+  up: boolean;
+  formulaNote: string;
+} {
+  const px = Math.max(0.01, stock.price);
+  const range = Math.max(0.01, (stock.high52 || px * 1.2) - (stock.low52 || px * 0.8));
+  const rangePct = (range / px) * 100;
+  const vol = Math.max(0.55, Math.min(3.6, rangePct / 16));
+  const sent = computeSentiment(stock);
+
+  let mag = vol * 0.55;
+  if (stock.ma50 && stock.ma50 > 0) {
+    mag += Math.min(1.2, Math.abs((px - stock.ma50) / stock.ma50) * 6);
+  }
+  mag = Math.max(0.4, Math.min(4.8, mag * calMultiplier));
+
+  let pct = 0;
+  if (sent.label === "看涨") {
+    pct = Math.round(mag * 10) / 10;
+  } else if (sent.label === "看跌") {
+    pct = -Math.round(mag * 10) / 10;
+  } else {
+    const tilt = Math.max(-0.6, Math.min(0.6, (stock.dayChg || 0) * 0.25));
+    pct = Math.round(tilt * 10) / 10;
+  }
+
+  const sign = pct >= 0 ? "+" : "";
+  return {
+    pct,
+    label: `预测 ${sign}${pct.toFixed(1)}%`,
+    up: pct >= 0,
+    formulaNote: `量化测算（与${sent.label}一致）：波幅 ±${vol.toFixed(1)}% × 均线偏离 × 胜率校准 ${calMultiplier.toFixed(2)}x`,
+  };
+}
