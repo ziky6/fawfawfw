@@ -5,6 +5,11 @@ export const metadata: Metadata = {
   title: "炒股总部 · Wealthsimple 极简投研",
   description: "实时美股行情 + 三锚精确算价 + 只买不卖",
   manifest: "/manifest.json",
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "black-translucent",
+    title: "炒股总部",
+  },
 };
 
 export const viewport: Viewport = {

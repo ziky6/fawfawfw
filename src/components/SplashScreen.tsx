@@ -1,5 +1,5 @@
 "use client";
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 
 interface Props {
   subtitle?: string;
@@ -10,39 +10,76 @@ export function SplashScreen({
   subtitle = "看清买点，拿稳好公司 · Make Wealth Simple",
   accentVar = "var(--green)",
 }: Props) {
-  const [visible, setVisible] = useState(false);
+  const [visible, setVisible] = useState(true);
   const [leaving, setLeaving] = useState(false);
+  const [playId, setPlayId] = useState(0);
+  const hiddenAtRef = useRef<number>(0);
+  const t1Ref = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const t2Ref = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  useEffect(() => {
-    try {
-      if (sessionStorage.getItem("ws_hq_splash_seen") === "1") return;
-      sessionStorage.setItem("ws_hq_splash_seen", "1");
-    } catch {}
-    setVisible(true);
-    const t1 = setTimeout(() => setLeaving(true), 1750);
-    const t2 = setTimeout(() => setVisible(false), 2300);
-    return () => {
-      clearTimeout(t1);
-      clearTimeout(t2);
-    };
+  const clearTimers = useCallback(() => {
+    if (t1Ref.current) clearTimeout(t1Ref.current);
+    if (t2Ref.current) clearTimeout(t2Ref.current);
+    t1Ref.current = null;
+    t2Ref.current = null;
   }, []);
+
+  const triggerPlay = useCallback(() => {
+    clearTimers();
+    setPlayId((n) => n + 1);
+    setLeaving(false);
+    setVisible(true);
+    t1Ref.current = setTimeout(() => setLeaving(true), 1650);
+    t2Ref.current = setTimeout(() => setVisible(false), 2200);
+  }, [clearTimers]);
+
+  // Play on every fresh load AND whenever returning to the PWA App from background (>= 2s away)
+  useEffect(() => {
+    triggerPlay();
+
+    const onVis = () => {
+      if (document.visibilityState === "hidden") {
+        hiddenAtRef.current = Date.now();
+      } else if (document.visibilityState === "visible") {
+        if (hiddenAtRef.current > 0 && Date.now() - hiddenAtRef.current >= 2000) {
+          hiddenAtRef.current = 0;
+          triggerPlay();
+        }
+      }
+    };
+
+    const onPageShow = (e: PageTransitionEvent) => {
+      if (e.persisted) triggerPlay();
+    };
+
+    document.addEventListener("visibilitychange", onVis);
+    window.addEventListener("pageshow", onPageShow);
+    return () => {
+      clearTimers();
+      document.removeEventListener("visibilitychange", onVis);
+      window.removeEventListener("pageshow", onPageShow);
+    };
+  }, [triggerPlay, clearTimers]);
 
   if (!visible) return null;
 
   const dismiss = () => {
+    clearTimers();
     setLeaving(true);
-    setTimeout(() => setVisible(false), 420);
+    t2Ref.current = setTimeout(() => setVisible(false), 400);
   };
 
   return (
     <div
+      key={playId}
       onClick={dismiss}
       className="fixed inset-0 z-[100] flex flex-col items-center justify-center px-6 cursor-pointer select-none overflow-hidden"
       style={{
         background: "#000000",
         opacity: leaving ? 0 : 1,
         transform: leaving ? "scale(1.03)" : "scale(1)",
-        transition: "opacity 560ms cubic-bezier(0.22, 1, 0.36, 1), transform 560ms cubic-bezier(0.22, 1, 0.36, 1)",
+        transition:
+          "opacity 520ms cubic-bezier(0.22, 1, 0.36, 1), transform 520ms cubic-bezier(0.22, 1, 0.36, 1)",
       }}
     >
       {/* Ambient breathing aurora glow on pure black */}
@@ -54,7 +91,6 @@ export function SplashScreen({
       />
 
       <div className="relative flex flex-col items-center text-center space-y-6 max-w-md">
-        {/* Minimalist rising-curve emblem */}
         <div
           className="w-16 h-16 rounded-2xl flex items-center justify-center splash-emblem"
           style={{
@@ -83,7 +119,6 @@ export function SplashScreen({
           </svg>
         </div>
 
-        {/* Main Slogan */}
         <div className="space-y-2.5">
           <h1
             className="text-3xl sm:text-4xl font-semibold tracking-tight splash-title"
@@ -99,7 +134,6 @@ export function SplashScreen({
           </p>
         </div>
 
-        {/* Ultra-thin luminous progress line */}
         <div
           className="w-36 h-[2px] rounded-full overflow-hidden mt-2"
           style={{ background: "rgba(255,255,255,0.14)" }}

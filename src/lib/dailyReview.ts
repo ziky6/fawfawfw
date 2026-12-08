@@ -1,4 +1,5 @@
 import { computeSentiment, type LiveStockData } from "@/lib/anchors";
+import { getUpcomingDeterministicEvents } from "@/lib/upcomingEvents";
 
 export type SentimentLabel = "看涨" | "震荡" | "看跌";
 export type ShiftDir = "positive" | "negative" | "none";
@@ -137,11 +138,40 @@ function nowHHMM(): string {
   });
 }
 
-export function loadAdaptiveParams(storagePrefix = ""): AdaptiveModelParams {
+const PARAMS_MEM = new Map<string, AdaptiveModelParams>();
+const CYCLES_MEM = new Map<string, { ts: number; data: RealCycleRecord[] }>();
+
+function readCyclesFast(storagePrefix: string): RealCycleRecord[] {
+  const key = `${storagePrefix}${CYCLES_KEY}`;
+  const hit = CYCLES_MEM.get(key);
+  if (hit && Date.now() - hit.ts < 30000) return hit.data;
   try {
-    const raw = localStorage.getItem(`${storagePrefix}${PARAMS_KEY}`);
-    if (!raw) return { ...DEFAULT_PARAMS };
-    return { ...DEFAULT_PARAMS, ...JSON.parse(raw) };
+    const raw = localStorage.getItem(key);
+    const data: RealCycleRecord[] = raw ? JSON.parse(raw) : [];
+    CYCLES_MEM.set(key, { ts: Date.now(), data });
+    return data;
+  } catch {
+    return [];
+  }
+}
+
+function writeCyclesFast(storagePrefix: string, data: RealCycleRecord[]) {
+  const key = `${storagePrefix}${CYCLES_KEY}`;
+  CYCLES_MEM.set(key, { ts: Date.now(), data });
+  try {
+    localStorage.setItem(key, JSON.stringify(data));
+  } catch {}
+}
+
+export function loadAdaptiveParams(storagePrefix = ""): AdaptiveModelParams {
+  const key = `${storagePrefix}${PARAMS_KEY}`;
+  const hit = PARAMS_MEM.get(key);
+  if (hit) return hit;
+  try {
+    const raw = localStorage.getItem(key);
+    const val = raw ? { ...DEFAULT_PARAMS, ...JSON.parse(raw) } : { ...DEFAULT_PARAMS };
+    PARAMS_MEM.set(key, val);
+    return val;
   } catch {
     return { ...DEFAULT_PARAMS };
   }
@@ -159,7 +189,8 @@ function clamp(v: number, lo: number, hi: number): number {
 export function predictOpenCycleMove(
   s: LiveStockData,
   dir: ShiftDir,
-  params: AdaptiveModelParams
+  params: AdaptiveModelParams,
+  mode: "us" | "ashare" = "us"
 ): number {
   const px = Math.max(0.01, s.price);
   const range = Math.max(0.01, (s.high52 || px * 1.2) - (s.low52 || px * 0.8));
@@ -170,11 +201,12 @@ export function predictOpenCycleMove(
     baseMag += Math.min(0.6, Math.abs((px - s.ma50) / s.ma50) * 2.5);
   }
 
+  const evMod = getUpcomingDeterministicEvents(s, mode).modifier;
   if (dir === "positive") {
-    return Math.round(Math.max(0.4, Math.min(4.2, baseMag * params.bullMagScale)) * 10) / 10;
+    return Math.round(Math.max(0.4, Math.min(4.2, baseMag * params.bullMagScale * evMod)) * 10) / 10;
   }
   if (dir === "negative") {
-    return -Math.round(Math.max(0.4, Math.min(4.2, baseMag * params.bearMagScale)) * 10) / 10;
+    return -Math.round(Math.max(0.4, Math.min(4.2, baseMag * params.bearMagScale * evMod)) * 10) / 10;
   }
   return 0;
 }
@@ -253,7 +285,7 @@ function runStableAutoLearning(
     next.lastLearnedCycle = settledCycleId;
     next.diagnosisLogs = logs;
     try {
-      localStorage.setItem(`${storagePrefix}${PARAMS_KEY}`, JSON.stringify(next));
+      PARAMS_MEM.set(`${storagePrefix}${PARAMS_KEY}`, next); localStorage.setItem(`${storagePrefix}${PARAMS_KEY}`, JSON.stringify(next));
     } catch {}
     return next;
   }
@@ -276,9 +308,8 @@ export function getYesterdayPredBadge(
 } | null {
   const cycleId = getOpenCycleId(mode, 0);
   try {
-    const raw = localStorage.getItem(`${storagePrefix}${CYCLES_KEY}`);
-    if (!raw) return null;
-    const cycles: RealCycleRecord[] = JSON.parse(raw);
+    const cycles = readCyclesFast(storagePrefix);
+    if (!cycles.length) return null;
     const prev = cycles.filter((c) => c.cycleId < cycleId).sort((a, b) => b.cycleId.localeCompare(a.cycleId))[0];
     if (!prev) return null;
     const entry = prev.changes.find((c) => c.ticker === s.ticker);
@@ -315,11 +346,7 @@ export function computeDailyReview(
   const cycleId = getOpenCycleId(mode, 0);
   const params = loadAdaptiveParams(storagePrefix);
 
-  let cycles: RealCycleRecord[] = [];
-  try {
-    const raw = localStorage.getItem(key);
-    if (raw) cycles = JSON.parse(raw);
-  } catch {}
+  let cycles: RealCycleRecord[] = readCyclesFast(storagePrefix);
 
   // Find latest strictly previous real cycle
   const prevCycle =
@@ -339,7 +366,7 @@ export function computeDailyReview(
         ? prevChanged.toSentiment
         : prevBase
         ? prevBase.sentiment
-        : normalizeSentiment(computeSentiment(s).label);
+        : normalizeSentiment(computeSentiment(s, mode).label);
       baseline[s.ticker] = {
         ticker: s.ticker,
         sentiment: openingSent,
@@ -356,7 +383,7 @@ export function computeDailyReview(
   // Incrementally check for genuine sentiment changes today (append-only, NEVER mutate locked entries!)
   const alreadyLogged = new Set(todayCycle.changes.map((c) => c.ticker));
   for (const s of stocks) {
-    const currSent = normalizeSentiment(computeSentiment(s).label);
+    const currSent = normalizeSentiment(computeSentiment(s, mode).label);
     if (!todayCycle.baseline[s.ticker]) {
       // Newly favorited stock during the day: record its initial baseline without forcing a fake change
       todayCycle.baseline[s.ticker] = { ticker: s.ticker, sentiment: currSent, price: s.price };
@@ -375,7 +402,7 @@ export function computeDailyReview(
         toSentiment: currSent,
         shiftDir,
         triggerPrice: s.price,
-        predictedPct: predictOpenCycleMove(s, shiftDir, params),
+        predictedPct: predictOpenCycleMove(s, shiftDir, params, mode),
         lockedAt: nowHHMM(),
       });
       alreadyLogged.add(s.ticker);
@@ -384,9 +411,7 @@ export function computeDailyReview(
   }
 
   if (dirty) {
-    try {
-      localStorage.setItem(key, JSON.stringify(cycles));
-    } catch {}
+    writeCyclesFast(storagePrefix, cycles);
   }
 
   // Settle ONLY real locked changes from previous cycle (zero fabrication!)

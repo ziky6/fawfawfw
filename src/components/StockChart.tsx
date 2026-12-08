@@ -80,12 +80,12 @@ export default function StockChart({
     };
   }, [ticker, range]);
 
-  const W = 640;
-  const H = 220;
+  const W = 540;
+  const H = 310;
   const PAD_L = 8;
   const PAD_R = 8;
-  const PAD_T = 16;
-  const PAD_B = 22;
+  const PAD_T = 24;
+  const PAD_B = 30;
 
   const stats = useMemo(() => {
     if (points.length === 0) return null;
@@ -211,18 +211,18 @@ export default function StockChart({
       {/* Interactive SVG Chart (Mouse Hover + Mobile Touch Scrubbing) */}
       <div className="relative w-full select-none touch-none">
         {loading && points.length === 0 ? (
-          <div className="h-[190px] flex items-center justify-center text-xs" style={{ color: "var(--muted)" }}>
+          <div className="h-[280px] sm:h-[340px] flex items-center justify-center text-xs" style={{ color: "var(--muted)" }}>
             正在加载 {RANGES.find((r) => r.key === range)?.label} K 线...
           </div>
         ) : points.length === 0 ? (
-          <div className="h-[190px] flex items-center justify-center text-xs" style={{ color: "var(--muted)" }}>
+          <div className="h-[280px] sm:h-[340px] flex items-center justify-center text-xs" style={{ color: "var(--muted)" }}>
             暂无该周期 K 线数据
           </div>
         ) : (
           <svg
             ref={svgRef}
             viewBox={`0 0 ${W} ${H}`}
-            className="w-full h-[190px] sm:h-[220px] block cursor-crosshair"
+            className="w-full h-[280px] sm:h-[340px] block cursor-crosshair"
             onMouseMove={(e) => handlePointer(e.clientX)}
             onMouseLeave={() => setActiveIdx(null)}
             onTouchStart={(e) => {
@@ -261,7 +261,7 @@ export default function StockChart({
                     y={yFor(buyAnchorPrice) - 4}
                     textAnchor="end"
                     fill="var(--green)"
-                    fontSize="10"
+                    fontSize="14" fontWeight="600"
                     opacity="0.85"
                   >
                     买入锚 {fmtMoney(buyAnchorPrice)}
@@ -305,10 +305,10 @@ export default function StockChart({
             {/* Min / Max Price Labels */}
             {stats && (
               <>
-                <text x={PAD_L + 2} y={PAD_T + 8} fill="var(--muted)" fontSize="10">
+                <text x={PAD_L + 2} y={PAD_T + 12} fill="var(--muted)" fontSize="14" fontWeight="600">
                   高 {fmtMoney(stats.maxP)}
                 </text>
-                <text x={PAD_L + 2} y={H - PAD_B - 4} fill="var(--muted)" fontSize="10">
+                <text x={PAD_L + 2} y={H - PAD_B - 4} fill="var(--muted)" fontSize="14" fontWeight="600">
                   低 {fmtMoney(stats.minP)}
                 </text>
               </>
@@ -340,10 +340,10 @@ export default function StockChart({
             {/* Start / End Time Axis */}
             {points.length >= 2 && (
               <>
-                <text x={PAD_L + 2} y={H - 5} fill="var(--muted)" fontSize="10">
+                <text x={PAD_L + 2} y={H - 6} fill="var(--muted)" fontSize="14" fontWeight="600">
                   {points[0].timeLabel}
                 </text>
-                <text x={W - PAD_R - 2} y={H - 5} textAnchor="end" fill="var(--muted)" fontSize="10">
+                <text x={W - PAD_R - 2} y={H - 6} textAnchor="end" fill="var(--muted)" fontSize="14" fontWeight="600">
                   {points[points.length - 1].timeLabel}
                 </text>
               </>

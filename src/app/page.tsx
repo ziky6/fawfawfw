@@ -9,6 +9,8 @@ import StockChart from "@/components/StockChart";
 import { GuruAvatar, StockLogo, StockTitle } from "@/components/StockLogo";
 import { WhyCard } from "@/components/WhyCard";
 import { DeepBuyAnalyzer } from "@/components/DeepBuyAnalyzer";
+import { SellPlanCard } from "@/components/SellPlanCard";
+import { SyncModal, type SyncBundle } from "@/components/SyncModal";
 import { DailyReviewCard } from "@/components/DailyReviewCard";
 import { SplashScreen } from "@/components/SplashScreen";
 import { RollingPrice } from "@/components/RollingPrice";
@@ -157,6 +159,111 @@ export default function StockHQPage() {
     completed: false,
   });
   const [wizardOpen, setWizardOpen] = useState(false);
+  const [syncOpen, setSyncOpen] = useState(false);
+  const [syncKey, setSyncKey] = useState<string>("");
+  const [cloudStatus, setCloudStatus] = useState<string>("");
+  const syncReadyRef = useRef(false);
+
+  const buildSyncBundle = useCallback((): SyncBundle => {
+    let cycles: string | null = null;
+    let params: string | null = null;
+    try {
+      cycles = localStorage.getItem("personal_ws_hq_real_cycles_v4");
+      params = localStorage.getItem("personal_ws_hq_stable_params_v4");
+    } catch {}
+    return {
+      holdings,
+      favorites,
+      region: userProfile.region,
+      cycles,
+      params,
+      updatedAt: Date.now(),
+    };
+  }, [holdings, favorites, userProfile.region]);
+
+  const applySyncBundle = useCallback((data: SyncBundle) => {
+    if (Array.isArray(data.holdings)) {
+      setHoldings(data.holdings);
+      try { localStorage.setItem(HOLDINGS_KEY, JSON.stringify(data.holdings)); } catch {}
+    }
+    if (Array.isArray(data.favorites)) {
+      setFavorites(data.favorites);
+      try { localStorage.setItem(FAVORITES_KEY, JSON.stringify(data.favorites)); } catch {}
+    }
+    if (data.region) {
+      setUserProfile((p) => {
+        const next = { ...p, region: data.region as RegionCode };
+        try { localStorage.setItem(PROFILE_KEY, JSON.stringify(next)); } catch {}
+        return next;
+      });
+    }
+    try {
+      if (data.cycles) localStorage.setItem("personal_ws_hq_real_cycles_v4", data.cycles);
+      if (data.params) localStorage.setItem("personal_ws_hq_stable_params_v4", data.params);
+    } catch {}
+  }, []);
+
+  const pullFromCloud = useCallback(async (keyOverride?: string) => {
+    const k = (keyOverride ?? syncKey).trim();
+    if (!k) return;
+    try {
+      const r = await fetch(`/api/sync?key=${encodeURIComponent(k)}&_t=${Date.now()}`, { cache: "no-store" });
+      if (!r.ok) return;
+      const j = await r.json();
+      if (!j.configured) {
+        setCloudStatus("尚未配置 Upstash 环境变量（可先使用左侧一键同步码）");
+        return;
+      }
+      if (j.data) {
+        applySyncBundle(j.data as SyncBundle);
+        setCloudStatus(`✅ 已从云端同步（${new Date().toLocaleTimeString("zh-CN", { hour12: false })}）`);
+      } else {
+        setCloudStatus("云端暂无该口令数据，请先点「绑定并上传」");
+      }
+    } catch {
+      setCloudStatus("云同步网络暂时不可用");
+    }
+  }, [syncKey, applySyncBundle]);
+
+  const pushToCloud = useCallback(async (keyOverride?: string) => {
+    const k = (keyOverride ?? syncKey).trim();
+    if (!k) return;
+    try {
+      const r = await fetch("/api/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ key: k, data: buildSyncBundle() }),
+      });
+      if (!r.ok) return;
+      const j = await r.json();
+      if (!j.configured) {
+        setCloudStatus("尚未配置 Upstash 环境变量（可先使用左侧一键同步码）");
+      } else if (j.ok) {
+        setCloudStatus(`✅ 已自动备份到云端（${new Date().toLocaleTimeString("zh-CN", { hour12: false })}）`);
+      }
+    } catch {}
+  }, [syncKey, buildSyncBundle]);
+
+  useEffect(() => {
+    try {
+      const savedKey = localStorage.getItem("personal_ws_hq_sync_key_v1") || "";
+      if (savedKey) {
+        setSyncKey(savedKey);
+        pullFromCloud(savedKey).finally(() => { syncReadyRef.current = true; });
+      } else {
+        syncReadyRef.current = true;
+      }
+    } catch {
+      syncReadyRef.current = true;
+    }
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!syncKey || !syncReadyRef.current) return;
+    const t = setTimeout(() => { pushToCloud(syncKey); }, 1200);
+    return () => clearTimeout(t);
+  }, [holdings, favorites, userProfile.region, syncKey, pushToCloud]);
+
 
   useEffect(() => {
     try {
@@ -318,40 +425,90 @@ export default function StockHQPage() {
 
   const [priceFlash, setPriceFlash] = useState<Record<string, "up" | "down">>({});
 
+  const quotesRef = useRef<Record<string, LiveStockData>>({});
+  const quoteInFlightRef = useRef(false);
+  const marketInFlightRef = useRef(false);
+  const detailTickerRef = useRef<string | null>(null);
+  detailTickerRef.current = detailTicker;
+
+  const [predHourKey, setPredHourKey] = useState(() => {
+    const n = new Date();
+    return `${n.getFullYear()}-${n.getMonth()}-${n.getDate()}-${n.getHours()}`;
+  });
+
+  // Auto-trigger hourly prediction recalculation at every HH:00
+  useEffect(() => {
+    const hTimer = setInterval(() => {
+      const n = new Date();
+      const key = `${n.getFullYear()}-${n.getMonth()}-${n.getDate()}-${n.getHours()}`;
+      setPredHourKey((prev) => (prev === key ? prev : key));
+    }, 30000);
+    return () => clearInterval(hTimer);
+  }, []);
+
   const mergeQuotesWithFlash = useCallback((incoming: LiveStockData[]) => {
-    setMyQuotes((prev) => {
-      const next = { ...prev };
-      const flashes: Record<string, "up" | "down"> = {};
-      for (const s of incoming) {
-        const old = prev[s.ticker];
+    if (!incoming || incoming.length === 0) return;
+    const prev = quotesRef.current;
+    const next: Record<string, LiveStockData> = { ...prev };
+    const flashes: Record<string, "up" | "down"> = {};
+    let changed = false;
+
+    for (const s of incoming) {
+      const old = prev[s.ticker];
+      if (!old || old.price !== s.price || old.dayChg !== s.dayChg) {
+        changed = true;
         if (old && old.price !== s.price) {
           flashes[s.ticker] = s.price > old.price ? "up" : "down";
         }
-        next[s.ticker] = s;
       }
-      if (Object.keys(flashes).length > 0) {
-        setPriceFlash((pf) => ({ ...pf, ...flashes }));
-        setTimeout(() => {
-          setPriceFlash((pf) => {
-            const cleaned = { ...pf };
-            for (const k of Object.keys(flashes)) delete cleaned[k];
-            return cleaned;
-          });
-        }, 900);
+      next[s.ticker] = s;
+    }
+
+    quotesRef.current = next;
+    if (changed) {
+      setMyQuotes(next);
+      // Keep open detail stock price ticking live in real time
+      const dt = detailTickerRef.current;
+      if (dt && next[dt]) {
+        const freshQuote = next[dt];
+        setDetailStock((cur) =>
+          cur && cur.ticker === dt
+            ? {
+                ...cur,
+                price: freshQuote.price,
+                dayChg: freshQuote.dayChg,
+                dayChgAbs: freshQuote.dayChgAbs,
+                marketSession: freshQuote.marketSession || cur.marketSession,
+                extendedTime: freshQuote.extendedTime || cur.extendedTime,
+              }
+            : cur
+        );
       }
-      return next;
-    });
+    }
+
+    if (Object.keys(flashes).length > 0) {
+      setPriceFlash((pf) => ({ ...pf, ...flashes }));
+      setTimeout(() => {
+        setPriceFlash((pf) => {
+          const cleaned = { ...pf };
+          for (const k of Object.keys(flashes)) delete cleaned[k];
+          return cleaned;
+        });
+      }, 850);
+    }
   }, []);
 
   const [newsRefreshing, setNewsRefreshing] = useState(false);
 
-  const fetchMarket = useCallback(async () => {
+  const fetchMarket = useCallback(async (force = false) => {
+    if (marketInFlightRef.current && !force) return;
+    marketInFlightRef.current = true;
     setNewsRefreshing(true);
     try {
       const hParam = Array.from(new Set([...holdings.map((h) => h.ticker), ...favorites])).join(",");
       const res = await fetch(
         `/api/market?holdings=${encodeURIComponent(hParam)}&region=${encodeURIComponent(userProfile.region)}&_t=${Date.now()}`,
-        { cache: "no-store" }
+        { cache: "no-store", signal: AbortSignal.timeout(12000) }
       );
       if (!res.ok) return;
       const data = await res.json();
@@ -366,39 +523,69 @@ export default function StockHQPage() {
         setFxRates((prev) => ({ ...prev, ...data.fxRates }));
       }
       setLastUpdated(new Date().toLocaleTimeString("zh-CN", { hour12: false }));
+    } catch {
     } finally {
+      marketInFlightRef.current = false;
       setLoading(false);
       setNewsRefreshing(false);
     }
   }, [holdings, favorites, userProfile.region, mergeQuotesWithFlash]);
 
   const fetchHoldingsQuotes = useCallback(async () => {
-    const syms = Array.from(new Set([...holdings.map((h) => h.ticker), ...favorites])).join(",");
+    if (quoteInFlightRef.current) return;
+    const baseList = [...holdings.map((h) => h.ticker), ...favorites];
+    if (detailTickerRef.current) baseList.unshift(detailTickerRef.current);
+    const syms = Array.from(new Set(baseList)).slice(0, 80).join(",");
     if (!syms) return;
+    quoteInFlightRef.current = true;
     try {
-      const res = await fetch(`/api/quote?symbols=${encodeURIComponent(syms)}`, { cache: "no-store" });
+      const res = await fetch(`/api/quote?symbols=${encodeURIComponent(syms)}&_t=${Date.now()}`, {
+        cache: "no-store",
+        signal: AbortSignal.timeout(8500),
+      });
       if (!res.ok) return;
       const data = await res.json();
       if (Array.isArray(data.stocks)) {
         mergeQuotesWithFlash(data.stocks as LiveStockData[]);
         setLastUpdated(new Date().toLocaleTimeString("zh-CN", { hour12: false }));
       }
-    } catch {}
+    } catch {
+    } finally {
+      quoteInFlightRef.current = false;
+    }
   }, [holdings, favorites, mergeQuotesWithFlash]);
 
-  // Initial load + 8-second live 24h quote ticking
+  // Smooth PWA-safe live polling (pauses when hidden, wakes immediately on foreground/focus/online)
   useEffect(() => {
     fetchHoldingsQuotes();
     fetchMarket();
+
     const timer = setInterval(() => {
-      fetchHoldingsQuotes();
-    }, 8000);
+      if (document.visibilityState === "visible") fetchHoldingsQuotes();
+    }, 6000);
     const marketTimer = setInterval(() => {
-      fetchMarket();
-    }, 10000);
+      if (document.visibilityState === "visible") fetchMarket();
+    }, 25000);
+
+    const onWake = () => {
+      if (document.visibilityState === "visible") {
+        quoteInFlightRef.current = false;
+        fetchHoldingsQuotes();
+        fetchMarket();
+      }
+    };
+    document.addEventListener("visibilitychange", onWake);
+    window.addEventListener("focus", onWake);
+    window.addEventListener("pageshow", onWake);
+    window.addEventListener("online", onWake);
+
     return () => {
       clearInterval(timer);
       clearInterval(marketTimer);
+      document.removeEventListener("visibilitychange", onWake);
+      window.removeEventListener("focus", onWake);
+      window.removeEventListener("pageshow", onWake);
+      window.removeEventListener("online", onWake);
     };
   }, [fetchMarket, fetchHoldingsQuotes]);
 
@@ -519,7 +706,7 @@ export default function StockHQPage() {
     }
     const pnl = totalVal - totalCost;
     const pnlPct = totalCost > 0 ? (pnl / totalCost) * 100 : 0;
-    return { totalVal, pnl, pnlPct };
+    return { totalVal, totalCost, pnl, pnlPct };
   }, [holdings, myQuotes]);
 
   // Home movers
@@ -681,7 +868,7 @@ export default function StockHQPage() {
   const renderStockCard = (s: LiveStockData) => {
     const ev = evaluateAnchors(s);
     const sent = computeSentiment(s);
-    const pred = predictTodayMove(s, getSavedCalibrationMultiplier("personal_"));
+    const pred = predictTodayMove(s, getSavedCalibrationMultiplier("personal_"), "us");
     const yPred = getYesterdayPredBadge(s, "personal_");
     return (
       <button
@@ -741,7 +928,7 @@ export default function StockHQPage() {
   };
 
   return (
-    <div className="min-h-screen pb-20 sm:pb-8">
+    <div className="min-h-screen pb-20 sm:pb-8" data-hour={predHourKey}>
       <SplashScreen />
       {/* Top Bar */}
       <header
@@ -815,6 +1002,15 @@ export default function StockHQPage() {
                 </option>
               ))}
             </select>
+            <button
+              type="button"
+              onClick={() => setSyncOpen(true)}
+              className="px-2.5 py-1.5 rounded-full text-xs font-medium cursor-pointer whitespace-nowrap"
+              style={{ background: "var(--card)", border: "1px solid var(--border)", color: "var(--fg)" }}
+              title="多设备同步（手机 / PC / iPad）"
+            >
+              ☁️ 同步
+            </button>
             <button
               type="button"
               onClick={() => setWizardOpen(true)}
@@ -933,8 +1129,12 @@ export default function StockHQPage() {
                 </div>
 
                 <WhyCard stock={detailStock} region={userProfile.region} />
+                <div className="rounded-2xl p-4 sm:p-5" style={{ background: "var(--card)", border: "1px solid var(--border)" }}>
+                  <StockChart ticker={detailStock.ticker} buyAnchorPrice={ev.buy1.price} />
+                </div>
 
                 <DeepBuyAnalyzer stock={detailStock} ev={ev} holdings={holdings} priceMap={Object.fromEntries(Object.entries(myQuotes).map(([k, v]) => [k, v.price]))} mode="us" />
+                <SellPlanCard stock={detailStock} avgCost={h?.avgCost} mode="us" storagePrefix="personal_" />
 
                 <div
                   className="relative rounded-2xl p-5 sm:p-7 space-y-6"
@@ -990,7 +1190,7 @@ export default function StockHQPage() {
                           {fmtPct(detailStock.dayChg)} {detailStock.marketSession || "今日"}
                         </span>
                         {(() => {
-                          const dp = predictTodayMove(detailStock, getSavedCalibrationMultiplier("personal_"));
+                          const dp = predictTodayMove(detailStock, getSavedCalibrationMultiplier("personal_"), "us");
                           return (
                             <span
                               title={dp.formulaNote}
@@ -1023,7 +1223,7 @@ export default function StockHQPage() {
                           {ev.verdictText}
                         </span>
                         {(() => {
-                          const dp = predictTodayMove(detailStock, getSavedCalibrationMultiplier("personal_"));
+                          const dp = predictTodayMove(detailStock, getSavedCalibrationMultiplier("personal_"), "us");
                           return (
                             <span
                               title={dp.formulaNote}
@@ -1045,8 +1245,7 @@ export default function StockHQPage() {
                     </div>
                   </div>
 
-                  {/* Interactive K-Line / Line Chart (1D / 1W / 1M / 1Y / 10Y) */}
-                  <StockChart ticker={detailStock.ticker} buyAnchorPrice={ev.buy1.price} />
+
 
                   {/* 买入价 / 加仓价 1 / 加仓价 2 / 长短期 */}
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs tabular-nums">
@@ -1100,7 +1299,7 @@ export default function StockHQPage() {
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span>
-                          我的持仓：{h.shares} 股 · 市值 {fmtMoney(h.shares * detailStock.price)} · 均价 {fmtMoney(h.avgCost)}
+                          我的持仓：{h.shares} 股 · 市值 {fmtMoney(h.shares * detailStock.price)} · 成本 {fmtMoney(h.avgCost)}
                         </span>
                         <span
                           className="font-semibold"
@@ -1248,7 +1447,7 @@ export default function StockHQPage() {
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 className="text-base font-semibold">今日重要新闻与影响股票</h2>
                       <span className="text-xs tabular-nums" style={{ color: "var(--muted)" }}>
-                        行情每 8 秒 · 新闻每 10 秒{lastUpdated ? ` · ${lastUpdated}` : ""}
+                        行情每 6 秒（防卡顿） · 每小时整点重算预测{lastUpdated ? ` · ${lastUpdated}` : ""}
                       </span>
                     </div>
                     <div className="flex items-center gap-1.5 text-xs">
@@ -1597,7 +1796,18 @@ export default function StockHQPage() {
                     <span>每 10 秒实时更新</span>
                   </div>
                   <div className="flex flex-wrap items-end justify-between gap-3">
-                    <div className="space-y-1">
+                    <div className="space-y-1.5">
+                      <div className="text-xs tabular-nums flex flex-wrap items-baseline gap-x-2 gap-y-0.5" style={{ color: "var(--muted)" }}>
+                        <span>总成本</span>
+                        <span className="font-semibold" style={{ color: "var(--fg)" }}>
+                          US{fmtMoney(portfolioStats.totalCost)}
+                        </span>
+                        {activeRegion.currency !== "USD" && (
+                          <span>
+                            ≈ {activeRegion.symbol}{(portfolioStats.totalCost * activeFxRate).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {activeRegion.currency}
+                          </span>
+                        )}
+                      </div>
                       <div className="flex items-baseline gap-2 flex-wrap">
                         <div className="text-3xl font-semibold tracking-tight tabular-nums">
                           <RollingPrice value={portfolioStats.totalVal} />
@@ -2073,7 +2283,7 @@ export default function StockHQPage() {
                           <div className="text-sm font-semibold">
                             <RollingPrice value={val} />
                           </div>
-                          <div className="text-[11px] mt-0.5" style={{ color: "var(--muted)" }}>
+                          <div className="text-[11px] mt-0.5 tabular-nums" style={{ color: "var(--muted)" }}>
                             成本 {fmtMoney(h.avgCost)} · 现价 {fmtMoney(price)}
                           </div>
                           <div className="text-xs font-medium mt-0.5" style={{ color: pnl >= 0 ? "var(--green)" : "var(--red)" }}>
@@ -2626,6 +2836,20 @@ export default function StockHQPage() {
         ))}
       </nav>
 
+      <SyncModal
+        open={syncOpen}
+        onClose={() => setSyncOpen(false)}
+        bundle={buildSyncBundle()}
+        onImport={applySyncBundle}
+        syncKey={syncKey}
+        onChangeSyncKey={(k) => {
+          setSyncKey(k);
+          try { localStorage.setItem("personal_ws_hq_sync_key_v1", k); } catch {}
+        }}
+        cloudStatus={cloudStatus}
+        onPullNow={() => pullFromCloud()}
+        onPushNow={() => pushToCloud()}
+      />
       <OnboardingWizard
         open={wizardOpen}
         initialProfile={userProfile}

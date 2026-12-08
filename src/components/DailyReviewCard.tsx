@@ -75,8 +75,37 @@ export function DailyReviewCard({
             </button>
           )}
         </div>
-        <div className="text-xs leading-relaxed" style={{ color: "var(--muted)" }}>
-          战绩与今日变化只统计你收藏的股票。去「搜索」或「推荐」点 💰 收藏后，左侧记录真实昨日战绩，右侧盘中有真实变化时逐步加入，绝不伪造或篡改数据。
+        <div
+          className="rounded-xl p-3.5 space-y-2 text-xs leading-relaxed"
+          style={{
+            background: "color-mix(in srgb, var(--fg) 3%, transparent)",
+            border: "1px solid var(--border)",
+          }}
+        >
+          <div className="font-semibold" style={{ color: "var(--fg)" }}>
+            📋 战绩与预测规则说明
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2" style={{ color: "var(--muted)" }}>
+            <div>
+              <b style={{ color: "var(--fg)" }}>① 只看你的收藏：</b>
+              点 💰 收藏后系统自动记住全部自选股，仅追踪你关注的标的。
+            </div>
+            <div>
+              <b style={{ color: "var(--fg)" }}>② 09:30 开盘周期：</b>
+              盘中有真实趋势切换才会逐只加入并锁定预测，锁定后绝不篡改。
+            </div>
+            <div>
+              <b style={{ color: "var(--fg)" }}>③ 转积极判对错：</b>
+              看跌→震荡/看涨后，跌了算错；涨在预测 ±0.5% 内或涨更多算对。
+            </div>
+            <div>
+              <b style={{ color: "var(--fg)" }}>④ 转消极判对错：</b>
+              看涨→震荡/看跌后，涨了算错；跌在预测 ±0.5% 内或跌更多算对。
+            </div>
+          </div>
+          <div className="text-[11px] pt-0.5" style={{ color: "var(--muted)" }}>
+            🔒 保留 100% 真实记录：次日 09:30 自动结算昨日对错并温和校准，不为冲数字造假，以长期稳定为先。
+          </div>
         </div>
       </div>
     );
