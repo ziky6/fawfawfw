@@ -108,6 +108,9 @@ export default function StockHQPage() {
   const [searching, setSearching] = useState(false);
 
   const [detailStock, setDetailStock] = useState<LiveStockData | null>(null);
+  const [detailTicker, setDetailTicker] = useState<string | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = useState<string>("");
   const [usdToCad, setUsdToCad] = useState<number>(1.4254);
   const [loading, setLoading] = useState(true);
@@ -287,23 +290,61 @@ export default function StockHQPage() {
     return () => clearTimeout(t);
   }, [searchQuery]);
 
+  // Auto-fetch live quotes for currently viewed Guru's holdings
+  useEffect(() => {
+    if (tab !== "gurus") return;
+    const g = GURUS.find((x) => x.id === selectedGuruId) || GURUS[0];
+    const missing = g.moves.map((m) => m.ticker).filter((tk) => !myQuotes[tk]);
+    if (missing.length === 0) return;
+    fetch(`/api/quote?symbols=${encodeURIComponent(missing.join(","))}`, { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (Array.isArray(data?.stocks)) {
+          setMyQuotes((prev) => {
+            const next = { ...prev };
+            for (const s of data.stocks as LiveStockData[]) next[s.ticker] = s;
+            return next;
+          });
+        }
+      })
+      .catch(() => {});
+  }, [tab, selectedGuruId, myQuotes]);
+
   const openDetail = async (tickerOrStock: string | LiveStockData) => {
     const tk = typeof tickerOrStock === "string" ? tickerOrStock.toUpperCase() : tickerOrStock.ticker;
     setPrevTab(tab);
+    setDetailTicker(tk);
+    setDetailError(null);
     const existing =
       typeof tickerOrStock === "object"
         ? tickerOrStock
         : myQuotes[tk] || marketStocks.find((s) => s.ticker === tk) || null;
-    if (existing) setDetailStock(existing);
+    setDetailStock(existing);
+    setDetailLoading(!existing);
 
     // Fetch fresh quote + stock news for Employee B
     try {
       const res = await fetch(`/api/quote?symbol=${encodeURIComponent(tk)}&news=1`, { cache: "no-store" });
       if (res.ok) {
         const data = await res.json();
-        if (data.stocks?.[0]) setDetailStock(data.stocks[0]);
+        if (data.stocks?.[0]) {
+          const fresh: LiveStockData = data.stocks[0];
+          setDetailStock(fresh);
+          setMyQuotes((prev) => ({ ...prev, [fresh.ticker]: fresh }));
+          setDetailLoading(false);
+          return;
+        }
       }
-    } catch {}
+      if (!existing) {
+        setDetailError(`暂时未能拉取 ${tk} 的实时报价，请稍后重试或直接打开 Google Finance。`);
+      }
+    } catch {
+      if (!existing) {
+        setDetailError(`网络请求失败，未能获取 ${tk} 实时报价，请点击重试。`);
+      }
+    } finally {
+      setDetailLoading(false);
+    }
   };
 
   const updateSellTarget = (ticker: string, newTarget: number) => {
@@ -473,11 +514,13 @@ export default function StockHQPage() {
                 type="button"
                 onClick={() => {
                   setDetailStock(null);
+                  setDetailTicker(null);
+                  setDetailError(null);
                   setTab(key);
                 }}
                 className="px-3.5 py-1.5 rounded-full font-medium cursor-pointer transition-colors"
                 style={
-                  tab === key && !detailStock
+                  tab === key && !detailTicker
                     ? { background: "var(--fg)", color: "var(--bg)" }
                     : { color: "var(--muted)" }
                 }
@@ -503,7 +546,59 @@ export default function StockHQPage() {
 
       <main className="max-w-4xl mx-auto px-4 sm:px-6 py-6 space-y-6">
         {/* DETAIL VIEW */}
-        {detailStock ? (
+        {detailTicker && !detailStock ? (
+          <section className="space-y-5">
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setDetailStock(null);
+                  setDetailTicker(null);
+                  setDetailError(null);
+                  setTab(prevTab);
+                }}
+                className="text-xs font-medium cursor-pointer"
+                style={{ color: "var(--muted)" }}
+              >
+                ← 返回
+              </button>
+              <a
+                href={`https://www.google.com/finance/quote/${encodeURIComponent(detailTicker)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-xs font-medium underline"
+                style={{ color: "var(--muted)" }}
+              >
+                Google Finance 实时盘口 ↗
+              </a>
+            </div>
+            <div
+              className="rounded-2xl p-6 space-y-3"
+              style={{ background: "var(--card)", border: "1px solid var(--border)" }}
+            >
+              <div className="text-xl font-semibold">{detailTicker}</div>
+              {detailLoading ? (
+                <div className="text-sm" style={{ color: "var(--muted)" }}>
+                  正在从 Google Finance 与行情源拉取 {detailTicker} 实时报价与三锚...
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <div className="text-sm" style={{ color: "var(--red)" }}>
+                    {detailError || `未能加载 ${detailTicker} 报价`}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openDetail(detailTicker)}
+                    className="px-4 py-2 rounded-full text-xs font-semibold cursor-pointer"
+                    style={{ background: "var(--fg)", color: "var(--bg)" }}
+                  >
+                    重新加载
+                  </button>
+                </div>
+              )}
+            </div>
+          </section>
+        ) : detailStock ? (
           (() => {
             const ev = evaluateAnchors(detailStock);
             const sent = computeSentiment(detailStock);
@@ -515,6 +610,8 @@ export default function StockHQPage() {
                     type="button"
                     onClick={() => {
                       setDetailStock(null);
+                      setDetailTicker(null);
+                      setDetailError(null);
                       setTab(prevTab);
                     }}
                     className="text-xs font-medium cursor-pointer"
@@ -1779,11 +1876,13 @@ export default function StockHQPage() {
             type="button"
             onClick={() => {
               setDetailStock(null);
+              setDetailTicker(null);
+              setDetailError(null);
               setTab(key);
             }}
             className="px-3.5 py-1.5 rounded-full font-medium cursor-pointer"
             style={
-              tab === key && !detailStock
+              tab === key && !detailTicker
                 ? { background: "var(--fg)", color: "var(--bg)" }
                 : { color: "var(--muted)" }
             }

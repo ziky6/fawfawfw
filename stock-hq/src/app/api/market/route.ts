@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import yahooFinance from "yahoo-finance2";
-import { classifyHorizon, evaluateAnchors, LiveStockData, round2 } from "@/lib/anchors";
+import { evaluateAnchors, LiveStockData, round2 } from "@/lib/anchors";
 import { DEFENSIVE_UNIVERSE, ETF_UNIVERSE, TECH_UNIVERSE } from "@/lib/defaults";
+import { fetchGoogleNewsRss, fetchResilientQuote } from "@/lib/liveQuote";
 import { evaluateNewsCredibility, formatRelativeTime } from "@/lib/newsCredibility";
 
 export const dynamic = "force-dynamic";
@@ -16,50 +17,7 @@ export async function GET(req: NextRequest) {
 
   const allSymbols = Array.from(new Set([...TECH_UNIVERSE, ...DEFENSIVE_UNIVERSE, ...ETF_UNIVERSE]));
 
-  const quotes = await Promise.all(
-    allSymbols.map(async (sym): Promise<LiveStockData | null> => {
-      try {
-        const q: any = await yahooFinance.quote(sym);
-        if (!q || !q.regularMarketPrice) return null;
-        const price = round2(q.regularMarketPrice);
-        const forwardPE = q.forwardPE ? round2(q.forwardPE) : null;
-        const earningsTs = q.earningsTimestamp ? Number(q.earningsTimestamp) * 1000 : null;
-        const now = Date.now();
-        const { category, horizon, horizonNote } = classifyHorizon(
-          q.symbol || sym,
-          q.quoteType,
-          q.sector,
-          forwardPE
-        );
-        return {
-          ticker: (q.symbol || sym).toUpperCase(),
-          name: q.shortName || q.longName || sym,
-          sector: q.sector,
-          category,
-          price,
-          dayChg: round2(q.regularMarketChangePercent ?? 0),
-          dayChgAbs: round2(q.regularMarketChange ?? 0),
-          low52: round2(q.fiftyTwoWeekLow ?? price),
-          high52: round2(q.fiftyTwoWeekHigh ?? price),
-          ma50: q.fiftyDayAverage ? round2(q.fiftyDayAverage) : null,
-          ma200: q.twoHundredDayAverage ? round2(q.twoHundredDayAverage) : null,
-          forwardPE,
-          trailingPE: q.trailingPE ? round2(q.trailingPE) : null,
-          marketCap: q.marketCap ?? null,
-          earningsTimestamp: earningsTs,
-          preEarnings: Boolean(
-            earningsTs && earningsTs > now && earningsTs - now <= 7 * 24 * 3600 * 1000
-          ),
-          horizon,
-          horizonNote,
-          news: [],
-          updatedAt: new Date().toISOString(),
-        };
-      } catch {
-        return null;
-      }
-    })
-  );
+  const quotes = await Promise.all(allSymbols.map((sym) => fetchResilientQuote(sym, false)));
 
   const valid = quotes.filter((x): x is LiveStockData => x !== null);
   const tech = valid.filter((s) => s.category === "tech");
@@ -149,12 +107,42 @@ export async function GET(req: NextRequest) {
     news = [];
   }
 
-  // Fetch live USD/CAD exchange rate
+  // Fallback to Google News RSS if Yahoo search returned empty on cloud IP
+  if (news.length === 0) {
+    const rss = await fetchGoogleNewsRss(
+      `${holdingTickers.slice(0, 3).join(" OR ") || "NVDA OR GOOG OR AAPL"} stock`,
+      8
+    );
+    const knownTickers = Array.from(new Set([...holdingTickers, ...allSymbols]));
+    news = rss.map((item) => {
+      const upperTitle = item.title.toUpperCase();
+      const matched = knownTickers.filter((tk) => upperTitle.includes(tk)).slice(0, 4);
+      return { ...item, tickers: matched };
+    });
+  }
+
+  // Fetch live USD/CAD exchange rate (Yahoo v8 chart fallback -> yahoo-finance2 -> 1.4254)
   let usdToCad = 1.4254;
   try {
-    const fx: any = await yahooFinance.quote("USDCAD=X");
-    if (fx?.regularMarketPrice) usdToCad = Math.round(fx.regularMarketPrice * 10000) / 10000;
-  } catch {}
+    const fxRes = await fetch(
+      "https://query1.finance.yahoo.com/v8/finance/chart/USDCAD=X?range=1d&interval=1d",
+      {
+        headers: { "User-Agent": "Mozilla/5.0" },
+        cache: "no-store",
+        signal: AbortSignal.timeout(3000),
+      }
+    );
+    if (fxRes.ok) {
+      const fxJson: any = await fxRes.json();
+      const p = Number(fxJson?.chart?.result?.[0]?.meta?.regularMarketPrice);
+      if (Number.isFinite(p) && p > 0) usdToCad = Math.round(p * 10000) / 10000;
+    }
+  } catch {
+    try {
+      const fx: any = await yahooFinance.quote("USDCAD=X");
+      if (fx?.regularMarketPrice) usdToCad = Math.round(fx.regularMarketPrice * 10000) / 10000;
+    } catch {}
+  }
 
   return NextResponse.json({
     stocks: valid,

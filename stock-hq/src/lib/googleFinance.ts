@@ -22,9 +22,9 @@ export async function fetchGoogleFinanceQuote(
     ? [preferredExchange, ...EXCHANGES.filter((e) => e !== preferredExchange)]
     : EXCHANGES;
 
-  for (const ex of candidates) {
-    const url = `https://www.google.com/finance/quote/${encodeURIComponent(clean)}:${ex}`;
-    try {
+  const results = await Promise.allSettled(
+    candidates.map(async (ex): Promise<GoogleFinanceQuote | null> => {
+      const url = `https://www.google.com/finance/quote/${encodeURIComponent(clean)}:${ex}`;
       const res = await fetch(url, {
         headers: {
           "User-Agent":
@@ -32,13 +32,14 @@ export async function fetchGoogleFinanceQuote(
           "Accept-Language": "en-US,en;q=0.9",
         },
         cache: "no-store",
+        signal: AbortSignal.timeout(3000),
       });
-      if (!res.ok) continue;
+      if (!res.ok) return null;
       const html = await res.text();
       const priceMatch = html.match(/data-last-price="([0-9.]+)"/);
-      if (!priceMatch) continue;
+      if (!priceMatch) return null;
       const price = round2(parseFloat(priceMatch[1]));
-      if (!Number.isFinite(price) || price <= 0) continue;
+      if (!Number.isFinite(price) || price <= 0) return null;
 
       const prevMatch = html.match(/data-previous-close="([0-9.]+)"/);
       let dayChg = 0;
@@ -48,9 +49,11 @@ export async function fetchGoogleFinanceQuote(
       }
 
       return { price, dayChg, exchange: ex, url };
-    } catch {
-      continue;
-    }
+    })
+  );
+
+  for (const r of results) {
+    if (r.status === "fulfilled" && r.value) return r.value;
   }
   return null;
 }
