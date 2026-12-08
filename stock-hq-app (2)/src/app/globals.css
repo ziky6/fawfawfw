@@ -1,0 +1,100 @@
+@import "tailwindcss";
+
+:root {
+  --bg: #0a0a0a;
+  --card: #141414;
+  --border: #262626;
+  --fg: #f5f5f5;
+  --muted: #9a9a9a;
+  --green: #00c805;
+  --amber: #f59e0b;
+  --red: #ff5000;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #fcfbf9;
+    --card: #ffffff;
+    --border: #e7e5e0;
+    --fg: #18181b;
+    --muted: #71717a;
+    --green: #0f766e;
+    --amber: #b45309;
+    --red: #dc2626;
+  }
+}
+
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+  font-feature-settings: "tnum" on, "lnum" on;
+  -webkit-font-smoothing: antialiased;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes tickUp {
+  0% { color: var(--green); background-color: color-mix(in srgb, var(--green) 22%, transparent); }
+  100% { background-color: transparent; }
+}
+
+@keyframes tickDown {
+  0% { color: var(--red); background-color: color-mix(in srgb, var(--red) 22%, transparent); }
+  100% { background-color: transparent; }
+}
+
+.tick-up {
+  animation: tickUp 0.85s ease-out;
+  border-radius: 6px;
+}
+
+.tick-down {
+  animation: tickDown 0.85s ease-out;
+  border-radius: 6px;
+}
+
+@keyframes pulseLive {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.85); }
+}
+
+.live-dot {
+  animation: pulseLive 1.6s ease-in-out infinite;
+}
+
+@keyframes deepRadarSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+.deep-radar-spin {
+  animation: deepRadarSpin 1.15s linear infinite;
+}
+
+@keyframes deepFadeUp {
+  from { opacity: 0; transform: translateY(14px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.deep-fade-up {
+  opacity: 0;
+  animation: deepFadeUp 0.55s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes deepFloat {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-3px); }
+}
+.deep-float {
+  animation: deepFloat 2.4s ease-in-out infinite;
+}
+
+@keyframes deepShimmer {
+  0% { filter: brightness(1); }
+  50% { filter: brightness(1.25); }
+  100% { filter: brightness(1); }
+}
+.deep-shimmer {
+  animation: deepShimmer 1.1s ease-in-out infinite;
+}
